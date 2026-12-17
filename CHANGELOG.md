@@ -1,3 +1,37 @@
+# Changelog
+
+## [0.4.5] - Consolidated QA
+
+- Fixed guard leakage in Eloquent `whereHas()` relationship construction: temporary unpersisted Role/Permission models no longer inject their constructor's default `web` guard into API-guard existence queries.
+- Retained guard filtering for direct relationships invoked on persisted Role and Permission instances.
+- Added regression coverage for both `whereHas()` relationship directions and the complete API user → role → permission authorization path.
+- No repository commits, pushes, or release tags have been created.
+
+## [0.4.4] - Consolidated QA
+
+- Fixed guard-aware `Role::permissions()` and `Permission::roles()` constraints to bind the current model's guard value instead of referencing an unjoined parent table.
+- Added regression coverage proving both relationship directions bind the API guard as a value and execute successfully.
+- Added a CI matrix for PHP 8.3/8.4, Laravel 12/13, and SQLite/MySQL/PostgreSQL.
+- No repository commits, pushes, or release tags have been created.
+
+## [0.4.0] - Consolidated QA build (2026-12-17)
+
+### Fixed and hardened
+- Enforce unique global and tenant role names consistently using a normalized `tenant_scope` key instead of nullable-column uniqueness semantics.
+- Add a forward migration that backfills existing role tenant scopes, detects duplicate role definitions before enforcing uniqueness, and supports rollback.
+- Keep `tenant_scope` synchronized whenever a Role model is saved.
+- Scope Role-to-Permission and Permission-to-Role relationships to matching guards.
+- Use database upsert for direct allow/deny pivot changes, honoring Laravel morph maps and avoiding read-then-insert races.
+- Wrap multi-permission direct grants/denials and role permission synchronization in transactions.
+- Reject permission assignment/revocation through unsaved Role instances.
+- Make test database configuration selectable for SQLite, MySQL, and PostgreSQL.
+- Add CI coverage matrix for PHP 8.3/8.4, Laravel 12/13, and SQLite/MySQL/PostgreSQL.
+- Add regression coverage for role uniqueness, tenant scope updates, morph maps, guard-filtered relationships, unsaved roles, guest middleware, and role uniqueness upgrades.
+
+### Compatibility note
+- Existing installations must run the new role tenant-scope migration. Resolve any duplicate global role names for the same guard before rerunning the migration. Back up the database before applying migrations.
+- This consolidated build has not been executed against MySQL/PostgreSQL or Laravel 12/13 in this environment; the new CI matrix is intended to perform those checks.
+
 ## [0.3.11] - 2026-12-17
 
 ### Fixed
@@ -96,3 +130,24 @@
 - Require role objects to match the configured role model.
 - Verify the exact role row exists in the configured role store, has the target guard, and is available in the active tenant context before attaching it.
 - Added regression tests for unsaved and non-configured role objects.
+
+
+## v0.4.1 - Guard relationship regression fix (QA)
+
+- Fixed Role::permissions() and Permission::roles() to compare the related models' guard_name columns instead of capturing the default guard from a newly instantiated Eloquent model.
+- Added regression assertions for both relationship directions and API-guard permission checks.
+- No release tag or repository changes have been made.
+
+## [0.4.2] - Consolidated QA follow-up
+
+### Fixed
+- Corrected guard filtering in `Role::permissions()` and `Permission::roles()` to bind the parent model's actual `guard_name` value into the relationship query.
+- Removed invalid cross-table `whereColumn` comparisons: the parent role/permission table is not part of the `BelongsToMany` relation's SQL query, which caused SQLite errors and would also fail on other SQL drivers.
+- Retained support for configured custom Role and Permission models and their table names.
+
+## [0.4.3] - QA
+
+- Fixed guard-aware relationship constraints to compare the related model's `guard_name` column with the parent model's `guard_name` column using `whereColumn`.
+- Corrected nested `whereHas('permissions')` authorization checks for non-default guards.
+- Preserved configured custom role and permission table names in relationship constraints.
+- Addresses the v0.4.2 regression where SQLite interpreted a column-qualified string value as an identifier and authorization returned false for API-guard permissions.

@@ -4,6 +4,9 @@ namespace ItmoSoft\AccessControl\Tests\Feature;
 
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\Route;
 use ItmoSoft\AccessControl\Concerns\HasAccessControl;
 use ItmoSoft\AccessControl\Models\Permission;
@@ -29,7 +32,20 @@ class AccessControlTest extends TestCase
     {
         parent::setUp();
 
-        $this->app['db']->connection()->getSchemaBuilder()->create('users', function ($table) {
+        $schema = $this->app['db']->connection()->getSchemaBuilder();
+        foreach ([
+            'itmosoft_model_has_permissions',
+            'itmosoft_model_has_roles',
+            'itmosoft_role_has_permissions',
+            'itmosoft_permissions',
+            'itmosoft_roles',
+            'users',
+            'migrations',
+        ] as $table) {
+            $schema->dropIfExists($table);
+        }
+
+        $schema->create('users', function ($table) {
             $table->id();
             $table->string('name')->nullable();
             $table->string('guard_name')->nullable();
@@ -293,6 +309,8 @@ class AccessControlTest extends TestCase
         $migration->up();
         $tenantMigration = require __DIR__.'/../../database/migrations/2026_01_02_000001_add_tenant_scope_to_direct_permissions.php';
         $tenantMigration->up();
+        $roleScopeMigration = require __DIR__.'/../../database/migrations/2026_01_03_000001_enforce_tenant_aware_role_uniqueness.php';
+        $roleScopeMigration->up();
 
         $schema = $this->app['db']->connection()->getSchemaBuilder();
         foreach ([
@@ -310,6 +328,7 @@ class AccessControlTest extends TestCase
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_role_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_permission_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_user_permission_assignments', 'tenant_id'));
+        $roleScopeMigration->down();
         $tenantMigration->down();
         $migration->down();
         foreach ([
@@ -325,6 +344,7 @@ class AccessControlTest extends TestCase
         // A rollback must release all table/index names so the migration is repeatable.
         $migration->up();
         $tenantMigration->up();
+        $roleScopeMigration->up();
         foreach ([
             'qa_acl_user_roles',
             'qa_acl_user_permissions',
@@ -334,6 +354,7 @@ class AccessControlTest extends TestCase
         ] as $table) {
             $this->assertTrue($schema->hasTable($table), "Expected {$table} to be recreated.");
         }
+        $roleScopeMigration->down();
         $tenantMigration->down();
         $migration->down();
     }
@@ -350,9 +371,51 @@ class AccessControlTest extends TestCase
 
         $this->assertSame('api', $user->getDefaultGuardName());
         $this->assertTrue($user->hasRole('api-manager'));
+        $this->assertTrue($role->permissions()->where('name', 'api.orders.view')->exists());
+        $this->assertTrue(Permission::query()->where('name', 'api.orders.view')->firstOrFail()->roles()->where('name', 'api-manager')->exists());
         $this->assertTrue($user->hasPermissionTo('api.orders.view'));
     }
 
+
+    public function test_guard_filtered_relationships_bind_the_parent_guard_as_a_value(): void
+    {
+        $permission = Permission::create(['name' => 'api.relationship.view', 'guard_name' => 'api']);
+        $role = Role::create(['name' => 'api-relationship-reader', 'guard_name' => 'api']);
+        $role->givePermissionTo($permission);
+
+        $roleQuery = $role->permissions()->where('name', 'api.relationship.view');
+        $permissionQuery = $permission->roles()->where('name', 'api-relationship-reader');
+
+        $this->assertContains('api', $roleQuery->getBindings());
+        $this->assertContains('api', $permissionQuery->getBindings());
+        $this->assertTrue($roleQuery->exists());
+        $this->assertTrue($permissionQuery->exists());
+    }
+
+    public function test_where_has_relationships_do_not_apply_temporary_models_default_guard(): void
+    {
+        $permission = Permission::create(['name' => 'api.where-has.view', 'guard_name' => 'api']);
+        $role = Role::create(['name' => 'api-where-has-reader', 'guard_name' => 'api']);
+        $role->givePermissionTo($permission);
+
+        // Eloquent creates temporary Role/Permission instances inside whereHas.
+        // Their constructor default must not override the outer API guard.
+        $this->assertTrue(Role::query()
+            ->where('name', 'api-where-has-reader')
+            ->where('guard_name', 'api')
+            ->whereHas('permissions', fn ($query) => $query->where('name', 'api.where-has.view')->where('guard_name', 'api'))
+            ->exists());
+
+        $this->assertTrue(Permission::query()
+            ->where('name', 'api.where-has.view')
+            ->where('guard_name', 'api')
+            ->whereHas('roles', fn ($query) => $query->where('name', 'api-where-has-reader')->where('guard_name', 'api'))
+            ->exists());
+
+        $user = TestUser::create(['name' => 'API where-has user', 'guard_name' => 'api']);
+        $user->assignRole('api-where-has-reader');
+        $this->assertTrue($user->hasPermissionTo('api.where-has.view'));
+    }
 
     public function test_permission_object_from_another_guard_cannot_be_assigned_directly_to_a_user(): void
     {
@@ -578,6 +641,175 @@ class AccessControlTest extends TestCase
         $user = TestUser::create(['name' => 'Test']);
 
         $this->assertFalse($user->hasPermissionTo($basePermission));
+    }
+
+
+    public function test_global_roles_are_unique_and_same_names_are_allowed_across_tenants(): void
+    {
+        Role::create(['name' => 'store-admin', 'guard_name' => 'web']);
+
+        try {
+            Role::create(['name' => 'store-admin', 'guard_name' => 'web']);
+            $this->fail('Expected duplicate global role creation to violate the unique constraint.');
+        } catch (QueryException) {
+            $this->assertSame(1, DB::table('itmosoft_roles')->count());
+        }
+
+        $tenantOne = Role::create(['name' => 'store-admin', 'guard_name' => 'web', 'tenant_id' => 101]);
+        $tenantTwo = Role::create(['name' => 'store-admin', 'guard_name' => 'web', 'tenant_id' => 202]);
+
+        $this->assertSame('101', $tenantOne->tenant_scope);
+        $this->assertSame('202', $tenantTwo->tenant_scope);
+        $this->assertSame(3, Role::where('name', 'store-admin')->count());
+    }
+
+    public function test_role_tenant_scope_is_updated_when_tenant_id_changes(): void
+    {
+        $role = Role::create(['name' => 'tenant-auditor', 'guard_name' => 'web', 'tenant_id' => 101]);
+        $role->tenant_id = 202;
+        $role->save();
+
+        $this->assertSame('202', $role->fresh()->tenant_scope);
+    }
+
+    public function test_direct_permission_upsert_respects_morph_map_and_updates_existing_effect(): void
+    {
+        Permission::create(['name' => 'billing.refund', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Morph mapped user']);
+        Relation::morphMap(['acl-user' => TestUser::class]);
+
+        try {
+            $user->denyPermissionTo('billing.refund');
+            $user->givePermissionTo('billing.refund');
+
+            $row = DB::table('itmosoft_model_has_permissions')->first();
+            $this->assertSame('acl-user', $row->model_type);
+            $this->assertSame('allow', $row->effect);
+            $this->assertTrue($user->hasPermissionTo('billing.refund'));
+        } finally {
+            Relation::morphMap([], false);
+        }
+    }
+
+    public function test_role_permission_relationships_do_not_expose_other_guards(): void
+    {
+        $webRole = Role::create(['name' => 'web-editor', 'guard_name' => 'web']);
+        $apiPermission = Permission::create(['name' => 'api.records.delete', 'guard_name' => 'api']);
+        DB::table('itmosoft_role_has_permissions')->insert([
+            'role_id' => $webRole->id,
+            'permission_id' => $apiPermission->id,
+        ]);
+
+        $this->assertFalse($webRole->permissions()->whereKey($apiPermission->id)->exists());
+        $this->assertFalse($apiPermission->roles()->whereKey($webRole->id)->exists());
+    }
+
+    public function test_role_permission_assignment_requires_a_persisted_role(): void
+    {
+        Permission::create(['name' => 'catalog.view', 'guard_name' => 'web']);
+        $role = new Role(['name' => 'unsaved-role', 'guard_name' => 'web']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $role->givePermissionTo('catalog.view');
+    }
+
+    public function test_permission_middleware_returns_unauthorized_for_guests(): void
+    {
+        Permission::create(['name' => 'settings.view', 'guard_name' => 'web']);
+        Route::middleware('permission:settings.view')->get('/guest-access-control-test', fn () => response('ok'));
+
+        $this->get('/guest-access-control-test')->assertUnauthorized();
+    }
+
+    public function test_role_uniqueness_upgrade_migration_backfills_legacy_rows_and_rolls_back(): void
+    {
+        $this->app['config']->set('access-control.table_prefix', 'legacy_roles_');
+        $tableName = 'legacy_roles_roles';
+        $legacyUniqueName = 'legacy_roles_roles_'.substr(sha1($tableName), 0, 8).'_name_guard_tenant_unique';
+
+        $schema = $this->app['db']->connection()->getSchemaBuilder();
+        $schema->create($tableName, function ($table) use ($legacyUniqueName): void {
+            $table->bigIncrements('id');
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->unsignedBigInteger('tenant_id')->nullable();
+            $table->timestamps();
+            $table->unique(['name', 'guard_name', 'tenant_id'], $legacyUniqueName);
+        });
+        DB::table($tableName)->insert([
+            ['name' => 'global-auditor', 'guard_name' => 'web', 'tenant_id' => null],
+            ['name' => 'tenant-auditor', 'guard_name' => 'web', 'tenant_id' => 303],
+        ]);
+
+        $migration = require __DIR__.'/../../database/migrations/2026_01_03_000001_enforce_tenant_aware_role_uniqueness.php';
+        $migration->up();
+
+        $this->assertSame('', DB::table($tableName)->where('name', 'global-auditor')->value('tenant_scope'));
+        $this->assertSame('303', DB::table($tableName)->where('name', 'tenant-auditor')->value('tenant_scope'));
+        $this->assertTrue($schema->hasColumn($tableName, 'tenant_scope'));
+
+        $migration->down();
+        $this->assertFalse($schema->hasColumn($tableName, 'tenant_scope'));
+        $schema->drop($tableName);
+    }
+
+
+    public function test_assignment_mutators_reject_an_unsaved_subject_model(): void
+    {
+        Role::create(['name' => 'editor', 'guard_name' => 'web']);
+        Permission::create(['name' => 'catalog.view', 'guard_name' => 'web']);
+        $unsavedUser = new TestUser(['name' => 'Unsaved']);
+
+        $this->expectException(\LogicException::class);
+        $unsavedUser->givePermissionTo('catalog.view');
+    }
+
+    public function test_role_uniqueness_upgrade_reports_existing_duplicate_global_roles(): void
+    {
+        $this->app['config']->set('access-control.table_prefix', 'duplicate_roles_');
+        $tableName = 'duplicate_roles_roles';
+        $legacyUniqueName = 'duplicate_roles_roles_'.substr(sha1($tableName), 0, 8).'_name_guard_tenant_unique';
+
+        $schema = $this->app['db']->connection()->getSchemaBuilder();
+        $schema->create($tableName, function ($table) use ($legacyUniqueName): void {
+            $table->bigIncrements('id');
+            $table->string('name');
+            $table->string('guard_name')->default('web');
+            $table->unsignedBigInteger('tenant_id')->nullable();
+            $table->timestamps();
+            $table->unique(['name', 'guard_name', 'tenant_id'], $legacyUniqueName);
+        });
+        DB::table($tableName)->insert([
+            ['name' => 'duplicate-global', 'guard_name' => 'web', 'tenant_id' => null],
+            ['name' => 'duplicate-global', 'guard_name' => 'web', 'tenant_id' => null],
+        ]);
+
+        $migration = require __DIR__.'/../../database/migrations/2026_01_03_000001_enforce_tenant_aware_role_uniqueness.php';
+        try {
+            $migration->up();
+            $this->fail('Expected migration to detect duplicate global roles.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('duplicate role', $exception->getMessage());
+        }
+
+        DB::table($tableName)->where('id', 2)->delete();
+        $migration->up();
+        $this->assertTrue($schema->hasColumn($tableName, 'tenant_scope'));
+        $migration->down();
+        $schema->drop($tableName);
+    }
+
+
+    public function test_role_and_permission_models_apply_the_configured_default_guard(): void
+    {
+        $this->app['config']->set('access-control.default_guard', 'api');
+        $permission = Permission::create(['name' => 'api.dashboard.view']);
+        $role = Role::create(['name' => 'api-dashboard-manager']);
+        $role->givePermissionTo($permission);
+
+        $this->assertSame('api', $permission->guard_name);
+        $this->assertSame('api', $role->guard_name);
+        $this->assertTrue($role->permissions()->whereKey($permission->getKey())->exists());
     }
 
 }

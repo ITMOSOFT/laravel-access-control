@@ -6,12 +6,13 @@ use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use ItmoSoft\AccessControl\AccessControlManager;
 use ItmoSoft\AccessControl\Models\Permission;
 use ItmoSoft\AccessControl\Models\Role;
+use LogicException;
 
 trait HasAccessControl
 {
     public function roles(): MorphToMany
     {
-        $relation = $this->morphToMany(config('access-control.models.role'), 'model', config('access-control.table_prefix').config('access-control.tables.model_has_roles'), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.role_pivot_key', 'role_id'));
+        $relation = $this->morphToMany(config('access-control.models.role'), 'model', config('access-control.table_prefix', 'itmosoft_').(config('access-control.tables.model_has_roles', 'model_has_roles')), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.role_pivot_key', 'role_id'));
         $resolver = config('access-control.tenant_id_resolver');
         $tenantId = is_callable($resolver) ? $resolver() : null;
         return $relation->where(fn ($query) => $tenantId === null
@@ -23,7 +24,7 @@ trait HasAccessControl
     {
         $tenantId = $this->currentAccessControlTenantId();
 
-        return $this->morphToMany(config('access-control.models.permission'), 'model', config('access-control.table_prefix').config('access-control.tables.model_has_permissions'), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.permission_pivot_key', 'permission_id'))
+        return $this->morphToMany(config('access-control.models.permission'), 'model', config('access-control.table_prefix', 'itmosoft_').(config('access-control.tables.model_has_permissions', 'model_has_permissions')), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.permission_pivot_key', 'permission_id'))
             ->withPivot('effect', 'tenant_id')
             ->wherePivot('tenant_id', $tenantId === null ? '' : (string) $tenantId);
     }
@@ -41,6 +42,7 @@ trait HasAccessControl
 
     public function assignRole(...$roles): static
     {
+        $this->assertPersistedAccessControlSubject();
         $ids = collect($roles)->flatten()->map(function ($role) {
             if ($role instanceof Role) {
                 $roleModel = config('access-control.models.role', Role::class);
@@ -84,6 +86,7 @@ trait HasAccessControl
 
     public function syncRoles(...$roles): static
     {
+        $this->assertPersistedAccessControlSubject();
         // Keep the existing assignments if resolving any requested role fails.
         // The relation sync and subsequent assignment must be atomic.
         $this->getConnection()->transaction(function () use ($roles): void {
@@ -104,6 +107,7 @@ trait HasAccessControl
 
     public function removeRole(...$roles): static
     {
+        $this->assertPersistedAccessControlSubject();
         $ids = collect($roles)->flatten()->map(function ($role) {
             if ($role instanceof Role) {
                 $roleModel = config('access-control.models.role', Role::class);
@@ -157,24 +161,35 @@ trait HasAccessControl
 
     public function givePermissionTo(...$permissions): static
     {
+        $this->assertPersistedAccessControlSubject();
         $ids = app(AccessControlManager::class)->permissionIds($permissions, $this->getDefaultGuardName());
-        foreach ($ids as $id) $this->setDirectPermissionEffect($id, 'allow');
+        $this->getConnection()->transaction(function () use ($ids): void {
+            foreach ($ids as $id) {
+                $this->setDirectPermissionEffect($id, 'allow');
+            }
+        });
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }
 
     public function denyPermissionTo(...$permissions): static
     {
+        $this->assertPersistedAccessControlSubject();
         $ids = app(AccessControlManager::class)->permissionIds($permissions, $this->getDefaultGuardName());
-        foreach ($ids as $id) $this->setDirectPermissionEffect($id, 'deny');
+        $this->getConnection()->transaction(function () use ($ids): void {
+            foreach ($ids as $id) {
+                $this->setDirectPermissionEffect($id, 'deny');
+            }
+        });
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }
 
     public function revokePermissionTo(...$permissions): static
     {
+        $this->assertPersistedAccessControlSubject();
         $ids = app(AccessControlManager::class)->permissionIds($permissions, $this->getDefaultGuardName());
-        $this->permissions()->detach($ids);
+        $this->getConnection()->transaction(fn () => $this->permissions()->detach($ids));
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }
@@ -220,17 +235,38 @@ trait HasAccessControl
     {
         return collect($permissions)->flatten()->every(fn ($permission) => $this->hasPermissionTo($permission instanceof Permission ? $permission : (string) $permission));
     }
-    protected function setDirectPermissionEffect(int $permissionId, string $effect): void
+    protected function setDirectPermissionEffect(int|string $permissionId, string $effect): void
     {
-        if ($this->permissions()->whereKey($permissionId)->exists()) {
-            $this->permissions()->updateExistingPivot($permissionId, ['effect' => $effect]);
-            return;
-        }
+        // Use the pivot's composite primary key as the upsert conflict target.
+        // This avoids the read-then-insert race that could otherwise produce a
+        // duplicate-key exception when concurrent requests grant the same access.
+        $prefix = config('access-control.table_prefix', 'itmosoft_');
+        $tables = config('access-control.tables', []);
+        $columns = config('access-control.column_names', []);
+        $table = $prefix.($tables['model_has_permissions'] ?? 'model_has_permissions');
+        $permissionKey = $columns['permission_pivot_key'] ?? 'permission_id';
+        $morphKey = $columns['model_morph_key'] ?? 'model_id';
         $tenantId = $this->currentAccessControlTenantId();
-        $this->permissions()->attach($permissionId, [
-            'effect' => $effect,
+        $unique = [
+            $permissionKey => $permissionId,
+            'model_type' => $this->getMorphClass(),
+            $morphKey => $this->getKey(),
             'tenant_id' => $tenantId === null ? '' : (string) $tenantId,
-        ]);
+        ];
+
+        $this->getConnection()->table($table)->upsert(
+            [array_merge($unique, ['effect' => $effect])],
+            array_keys($unique),
+            ['effect']
+        );
+    }
+
+
+    protected function assertPersistedAccessControlSubject(): void
+    {
+        if (! $this->exists || $this->getKey() === null) {
+            throw new LogicException('Access-control assignments require a persisted model.');
+        }
     }
 
     protected function currentAccessControlTenantId(): int|string|null

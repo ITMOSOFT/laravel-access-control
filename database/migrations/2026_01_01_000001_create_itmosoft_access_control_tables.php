@@ -29,10 +29,13 @@ return new class extends Migration {
             $table->string('display_name')->nullable();
             $table->string('guard_name')->default('web');
             $table->unsignedBigInteger('tenant_id')->nullable();
+            // Non-null normalized tenant key makes global-role uniqueness portable
+            // across SQLite, MySQL and PostgreSQL (NULLs are otherwise distinct).
+            $table->string('tenant_scope', 64)->default('');
             $table->index('tenant_id', $indexName($name('roles'), 'tenant_index'));
             $table->boolean('is_system')->default(false);
             $table->timestamps();
-            $table->unique(['name', 'guard_name', 'tenant_id'], $indexName($name('roles'), 'name_guard_tenant_unique'));
+            $table->unique(['name', 'guard_name', 'tenant_scope'], $indexName($name('roles'), 'name_guard_scope_unique'));
         });
         Schema::create($name('permissions'), function (Blueprint $table) use ($name, $indexName) {
             $table->bigIncrements('id');
@@ -50,7 +53,7 @@ return new class extends Migration {
             $table->unsignedBigInteger($rolePivotKey);
             $table->foreign($permissionPivotKey, $indexName($name('role_has_permissions'), 'permission_fk'))->references('id')->on($name('permissions'))->cascadeOnDelete();
             $table->foreign($rolePivotKey, $indexName($name('role_has_permissions'), 'role_fk'))->references('id')->on($name('roles'))->cascadeOnDelete();
-            $table->primary([$permissionPivotKey, $rolePivotKey]);
+            $table->primary([$permissionPivotKey, $rolePivotKey], $indexName($name('role_has_permissions'), 'role_permission_primary'));
         });
 
         foreach (['model_has_roles' => ['key' => $rolePivotKey, 'related' => 'roles'], 'model_has_permissions' => ['key' => $permissionPivotKey, 'related' => 'permissions']] as $tableKey => $definition) {

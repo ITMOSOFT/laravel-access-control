@@ -17,18 +17,52 @@ class Role extends Model
         $prefix = config('access-control.table_prefix', 'itmosoft_');
         $tables = config('access-control.tables', []);
         $this->setTable($prefix.($tables['roles'] ?? 'roles'));
+        if ($this->getAttribute('guard_name') === null || $this->getAttribute('guard_name') === '') {
+            $this->setAttribute('guard_name', config('access-control.default_guard', 'web'));
+        }
+    }
+
+    protected function setTenantIdAttribute($value): void
+    {
+        $this->attributes['tenant_id'] = $value;
+        $this->attributes['tenant_scope'] = $value === null || $value === '' ? '' : (string) $value;
+    }
+
+    protected static function booted(): void
+    {
+        static::saving(function (self $role): void {
+            $tenantId = $role->getAttribute('tenant_id');
+            $role->setAttribute('tenant_scope', $tenantId === null || $tenantId === '' ? '' : (string) $tenantId);
+        });
     }
 
     protected $casts = ['is_system' => 'boolean'];
 
     public function permissions(): BelongsToMany
     {
-        return $this->belongsToMany(
-            config('access-control.models.permission'),
-            config('access-control.table_prefix').config('access-control.tables.role_has_permissions'),
+        $permissionModel = config('access-control.models.permission');
+        $relatedTable = (new $permissionModel())->getTable();
+
+        $guardName = $this->getAttribute('guard_name') ?: config('access-control.default_guard', 'web');
+
+        $relation = $this->belongsToMany(
+            $permissionModel,
+            config('access-control.table_prefix', 'itmosoft_').(config('access-control.tables.role_has_permissions', 'role_has_permissions')),
             config('access-control.column_names.role_pivot_key', 'role_id'),
             config('access-control.column_names.permission_pivot_key', 'permission_id')
         );
+
+        // A persisted Role instance has its actual guard available. During
+        // whereHas('permissions'), Laravel creates a temporary, unpersisted
+        // Role instance whose constructor may apply the default guard (web).
+        // Do not bake that temporary value into the relationship existence
+        // query; callers such as hasPermissionTo() constrain the related query
+        // using the outer role/user guard explicitly.
+        if ($this->exists && $this->getKey() !== null) {
+            $relation->where($relatedTable.'.guard_name', $guardName);
+        }
+
+        return $relation;
     }
 
     public function scopeAvailableForTenant($query, $tenantId = null)
@@ -39,7 +73,11 @@ class Role extends Model
     public function givePermissionTo(...$permissions): static
     {
         $ids = app(AccessControlManager::class)->permissionIds($permissions, $this->guard_name);
-        $this->permissions()->syncWithoutDetaching($ids);
+        if (! $this->exists || $this->getKey() === null) {
+            throw new \InvalidArgumentException('Permissions can only be assigned to a persisted role.');
+        }
+
+        $this->getConnection()->transaction(fn () => $this->permissions()->syncWithoutDetaching($ids));
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }
@@ -47,7 +85,11 @@ class Role extends Model
     public function revokePermissionTo(...$permissions): static
     {
         $ids = app(AccessControlManager::class)->permissionIds($permissions, $this->guard_name);
-        $this->permissions()->detach($ids);
+        if (! $this->exists || $this->getKey() === null) {
+            throw new \InvalidArgumentException('Permissions can only be revoked from a persisted role.');
+        }
+
+        $this->getConnection()->transaction(fn () => $this->permissions()->detach($ids));
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }

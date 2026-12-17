@@ -1,38 +1,82 @@
 name: Tests
-on:
+
+"on":
   push:
   pull_request:
+
 jobs:
   tests:
+    name: PHP ${{ matrix.php }} / Laravel ${{ matrix.laravel }} / ${{ matrix.database }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - php: '8.3'
-            laravel: '12.*'
-            testbench: '^10.0'
-          - php: '8.4'
-            laravel: '12.*'
-            testbench: '^10.0'
-          - php: '8.3'
-            laravel: '13.*'
-            testbench: '^11.0'
-          - php: '8.4'
-            laravel: '13.*'
-            testbench: '^11.0'
+        php: ['8.3', '8.4']
+        laravel: ['12', '13']
+        database: ['sqlite', 'mysql', 'pgsql']
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: access_control
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: access_control
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d access_control"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      LARAVEL_VERSION: ${{ matrix.laravel }}
+      DB_CONNECTION: ${{ matrix.database }}
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${{ matrix.database == 'mysql' && '3306' || '5432' }}
+      DB_DATABASE: access_control
+      DB_USERNAME: ${{ matrix.database == 'pgsql' && 'postgres' || 'root' }}
+      DB_PASSWORD: ${{ matrix.database == 'pgsql' && 'postgres' || 'root' }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           coverage: none
-      - run: >-
-          composer update --no-interaction --prefer-dist --with-all-dependencies
-          --with="illuminate/auth:${{ matrix.laravel }}"
-          --with="illuminate/console:${{ matrix.laravel }}"
-          --with="illuminate/database:${{ matrix.laravel }}"
-          --with="illuminate/support:${{ matrix.laravel }}"
-          --with="orchestra/testbench:${{ matrix.testbench }}"
-      - run: composer validate --strict
-      - run: composer test
+          tools: composer:v2
+          extensions: mbstring, pdo_sqlite, pdo_mysql, pdo_pgsql
+
+      - name: Select matching Laravel and Testbench versions
+        shell: bash
+        run: |
+          if [[ "$LARAVEL_VERSION" == "12" ]]; then
+            TESTBENCH_VERSION="^10.0"
+          else
+            TESTBENCH_VERSION="^11.0"
+          fi
+          composer require --no-interaction --no-update \
+            "illuminate/auth:^${LARAVEL_VERSION}.0" \
+            "illuminate/console:^${LARAVEL_VERSION}.0" \
+            "illuminate/database:^${LARAVEL_VERSION}.0" \
+            "illuminate/support:^${LARAVEL_VERSION}.0" \
+            "orchestra/testbench:${TESTBENCH_VERSION}"
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-interaction --with-all-dependencies
+
+      - name: Validate Composer metadata
+        run: composer validate --strict
+
+      - name: Run tests
+        run: composer test

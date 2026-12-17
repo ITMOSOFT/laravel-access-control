@@ -79,14 +79,14 @@ For Livewire actions, always authorize inside the action or use Laravel policies
 
 ## Optional tenant-scoped roles
 
-Roles have a nullable `tenant_id`. Global roles use `tenant_id = null`. Configure `tenant_id_resolver` with a callable returning the trusted current tenant ID. Role lookup/assignment in the host application should explicitly constrain tenant roles to global or the active tenant. The package does not resolve tenants, create tenant contexts, or replace `itmosoft/laravel-multitenancy`.
+Roles have a nullable `tenant_id`. Global roles use `tenant_id = null`. A normalized internal `tenant_scope` key is maintained by the Role model so the database can enforce unique role names consistently for global roles and per-tenant roles across SQLite, MySQL, and PostgreSQL. Do not write `tenant_scope` directly. Configure `tenant_id_resolver` with a callable returning the trusted current tenant ID. Role lookup/assignment in the host application should explicitly constrain tenant roles to global or the active tenant. The package does not resolve tenants, create tenant contexts, or replace `itmosoft/laravel-multitenancy`.
 
 ```php
 // config/access-control.php
  'tenant_id_resolver' => fn () => app(\App\Tenancy\CurrentTenant::class)->id(),
 ```
 
-The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. Role `tenant_id` currently uses an unsigned big integer, so tenant IDs used for roles must be integer IDs. Direct user grants and denials are also tenant-scoped: the pivot records the active tenant ID, and a direct grant/denial in one tenant does not carry into another. Without a tenant resolver, direct permissions use the global context. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
+The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. Role names are unique within a guard and tenant scope, including the global scope. Role `tenant_id` currently uses an unsigned big integer, so tenant IDs used for roles must be integer IDs. Direct user grants and denials are also tenant-scoped: the pivot records the active tenant ID, and a direct grant/denial in one tenant does not carry into another. Without a tenant resolver, direct permissions use the global context. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
 
 ## Configuration
 
@@ -95,7 +95,7 @@ The package checks tenant compatibility when assigning a Role model instance and
 - `models`: replaceable Role and Permission classes extending the package models.
 - `default_guard`: default auth guard.
 - `tenant_id_resolver`: optional trusted tenant ID callback.
-- `register_gate_check`: enable/disable Gate integration.
+- `register_gate_check`: enable/disable Gate integration. When enabled, a permission record reserves the matching Gate ability name; a user without that permission is denied by the package's `Gate::before` callback. Avoid reusing permission names for unrelated policy abilities, or disable this integration and authorize through your own policies/Gates.
 
 ## Security notes
 
@@ -118,6 +118,8 @@ composer install
 composer test
 ```
 
+The GitHub Actions workflow runs the suite across PHP 8.3/8.4, Laravel 12/13, and SQLite/MySQL/PostgreSQL. The current consolidated QA suite contains 44 feature tests. Local tests default to SQLite; set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` to run against another driver.
+
 ## License
 MIT
 
@@ -127,7 +129,7 @@ If the authenticatable model has a `guard_name` attribute, the package uses that
 
 ## Upgrading direct-permission tenant scope
 
-The package's forward migration adds `tenant_id` to the direct-permission pivot and rebuilds its primary key. Existing rows receive the empty-string global tenant key, preserving their current allow/deny effect. Back up the database before deploying migrations. If you roll back after creating tenant-specific direct assignments, review those records first: removing tenant scope can make otherwise distinct assignments collide under the legacy primary key.
+The package's forward migrations add `tenant_id` to the direct-permission pivot and rebuild its primary key, then add the normalized role tenant key and enforce global/per-tenant role-name uniqueness. Existing rows receive the empty-string global tenant key, preserving their current allow/deny effect. The role uniqueness migration backfills existing role tenant scopes. If it finds duplicate global roles (which nullable SQL unique indexes may have allowed), it stops with an error; resolve those duplicates before rerunning the migration. To locate them, group the roles table by `name` and `guard_name` where `tenant_id IS NULL`, and remove or rename duplicates. The internal `tenant_scope` column is maintained by the Role model and must not be set manually. Update `tenant_id` through a Role model instance and save it; bulk query-builder updates bypass model events and will not recalculate `tenant_scope`. Back up the database before deploying migrations. If you roll back after creating tenant-specific direct assignments, review those records first: removing tenant scope can make otherwise distinct assignments collide under the legacy primary key.
 
 ### Object-based checks
 
