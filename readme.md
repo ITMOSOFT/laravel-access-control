@@ -1,0 +1,123 @@
+# ITMOSOFT Laravel Access Control
+
+Reusable role-based and permission-based authorization for Laravel 12 and 13. Provides roles, permissions, polymorphic assignments, direct user grants and denials, Laravel Gate integration, route middleware, and optional tenant-scoped roles.
+
+## Requirements
+- PHP 8.3+
+- Laravel 12 or 13
+- A configured database connection
+
+## Installation
+
+```bash
+composer require itmosoft/laravel-access-control
+php artisan vendor:publish --tag=itmosoft-access-control-config
+php artisan migrate
+```
+
+The package automatically loads its migration. Add `HasAccessControl` to the authenticatable model that needs roles and permissions:
+
+```php
+use ItmoSoft\AccessControl\Concerns\HasAccessControl;
+
+class User extends Authenticatable
+{
+    use HasAccessControl;
+}
+```
+
+## Create permissions and roles
+
+```php
+use ItmoSoft\AccessControl\Models\Permission;
+use ItmoSoft\AccessControl\Models\Role;
+
+Permission::firstOrCreate(['name' => 'orders.view', 'guard_name' => 'web'], ['display_name' => 'View orders', 'group' => 'Orders']);
+Permission::firstOrCreate(['name' => 'orders.update', 'guard_name' => 'web'], ['display_name' => 'Update orders', 'group' => 'Orders']);
+
+$manager = Role::firstOrCreate(['name' => 'order-manager', 'guard_name' => 'web'], ['display_name' => 'Order Manager']);
+$manager->givePermissionTo('orders.view', 'orders.update');
+$user->assignRole($manager);
+```
+
+## Authorization APIs
+
+```php
+$user->hasRole('order-manager');
+$user->hasAnyRole('order-manager', 'store-manager');
+$user->hasPermissionTo('orders.view');
+$user->hasAnyPermission('orders.view', 'orders.update');
+$user->hasAllPermissions('orders.view', 'orders.update');
+
+$user->givePermissionTo('reports.export');
+$user->denyPermissionTo('orders.delete'); // explicit user denial overrides role grants
+$user->revokePermissionTo('reports.export');
+$user->syncRoles('order-manager');
+$user->removeRole('order-manager');
+```
+
+## Gates and middleware
+
+When a permission record exists, the package's Gate::before integration checks it by permission name:
+
+```php
+Gate::authorize('orders.view');
+```
+
+Register middleware aliases automatically provided by the service provider:
+
+```php
+Route::middleware(['auth', 'permission:orders.view'])->group(function () {
+    // protected routes
+});
+Route::middleware(['auth', 'role:order-manager'])->group(function () {
+    // role-protected routes
+});
+```
+
+For Livewire actions, always authorize inside the action or use Laravel policies/Gates; hiding a button is not authorization.
+
+## Optional tenant-scoped roles
+
+Roles have a nullable `tenant_id`. Global roles use `tenant_id = null`. Configure `tenant_id_resolver` with a callable returning the trusted current tenant ID. Role lookup/assignment in the host application should explicitly constrain tenant roles to global or the active tenant. The package does not resolve tenants, create tenant contexts, or replace `itmosoft/laravel-multitenancy`.
+
+```php
+// config/access-control.php
+ 'tenant_id_resolver' => fn () => app(\App\Tenancy\CurrentTenant::class)->id(),
+```
+
+The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
+
+## Configuration
+
+- `table_prefix` and `tables`: database table names. Values in `tables` are suffixes appended to `table_prefix`.
+- `column_names`: configurable model morph key and role/permission pivot keys.
+- `models`: custom Role and Permission classes extending the package models.
+- `models`: replaceable Role and Permission model classes.
+- `default_guard`: default auth guard.
+- `tenant_id_resolver`: optional trusted tenant ID callback.
+- `register_gate_check`: enable/disable Gate integration.
+
+## Security notes
+
+- Never trust role IDs, permission names, or tenant IDs supplied by a client without server-side authorization.
+- Protect role/permission administration with a dedicated high-trust permission.
+- Use policies or explicit `authorize()` calls inside Livewire actions and jobs.
+- Direct user `deny` overrides both direct grants and role grants.
+- The package does not provide an admin UI, user provisioning, password management, or tenant resolution.
+- Use transactions around multi-step role/permission administration.
+
+## Cache behavior
+
+Authorization checks are currently evaluated against the database. The manager exposes a cache-invalidation extension point, but this release does not cache permissions or authorization results.
+
+## Tests
+
+```bash
+composer validate --strict
+composer install
+composer test
+```
+
+## License
+MIT
