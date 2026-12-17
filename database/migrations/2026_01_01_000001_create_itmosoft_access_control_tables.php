@@ -10,11 +10,14 @@ return new class extends Migration {
         $prefix = config('access-control.table_prefix', 'itmosoft_');
         $tables = config('access-control.tables', []);
         $name = fn ($key) => $prefix.($tables[$key] ?? $key);
+        $rolePivotKey = config('access-control.column_names.role_pivot_key', 'role_id');
+        $permissionPivotKey = config('access-control.column_names.permission_pivot_key', 'permission_id');
+        $morphKey = config('access-control.column_names.model_morph_key', 'model_id');
         // Index names must be unique across SQLite databases, not merely per table.
-        // Include a table-derived hash while keeping names within MySQL's 64-char limit.
+        // Keep names within PostgreSQL's 63-byte and MySQL's 64-character limits.
         $indexName = function (string $table, string $suffix): string {
             $hash = substr(sha1($table), 0, 8);
-            $maxBaseLength = 64 - strlen($hash) - strlen($suffix) - 2;
+            $maxBaseLength = 63 - strlen($hash) - strlen($suffix) - 2;
             $base = preg_replace('/[^a-zA-Z0-9_]/', '_', $table);
 
             return substr($base, 0, $maxBaseLength).'_'.$hash.'_'.$suffix;
@@ -42,10 +45,6 @@ return new class extends Migration {
             $table->timestamps();
             $table->unique(['name', 'guard_name'], $indexName($name('permissions'), 'name_guard_unique'));
         });
-        $rolePivotKey = config('access-control.column_names.role_pivot_key', 'role_id');
-        $permissionPivotKey = config('access-control.column_names.permission_pivot_key', 'permission_id');
-        $morphKey = config('access-control.column_names.model_morph_key', 'model_id');
-
         Schema::create($name('role_has_permissions'), function (Blueprint $table) use ($name, $indexName, $rolePivotKey, $permissionPivotKey) {
             $table->unsignedBigInteger($permissionPivotKey);
             $table->unsignedBigInteger($rolePivotKey);
@@ -60,7 +59,9 @@ return new class extends Migration {
                 $table->unsignedBigInteger($relatedKey);
                 $table->string('model_type');
                 $table->unsignedBigInteger($morphKey);
-                if ($definition['related'] === 'permissions') $table->string('effect')->default('allow');
+                if ($definition['related'] === 'permissions') {
+                    $table->string('effect')->default('allow');
+                }
                 $table->index(['model_type', $morphKey], $indexName($name($tableKey), 'model_index'));
                 $table->foreign($relatedKey, $indexName($name($tableKey), 'related_fk'))->references('id')->on($name($definition['related']))->cascadeOnDelete();
                 $table->primary([$relatedKey, 'model_type', $morphKey], $indexName($name($tableKey), 'model_primary'));

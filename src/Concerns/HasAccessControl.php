@@ -21,7 +21,11 @@ trait HasAccessControl
 
     public function permissions(): MorphToMany
     {
-        return $this->morphToMany(config('access-control.models.permission'), 'model', config('access-control.table_prefix').config('access-control.tables.model_has_permissions'), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.permission_pivot_key', 'permission_id'))->withPivot('effect');
+        $tenantId = $this->currentAccessControlTenantId();
+
+        return $this->morphToMany(config('access-control.models.permission'), 'model', config('access-control.table_prefix').config('access-control.tables.model_has_permissions'), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.permission_pivot_key', 'permission_id'))
+            ->withPivot('effect', 'tenant_id')
+            ->wherePivot('tenant_id', $tenantId === null ? '' : (string) $tenantId);
     }
 
     public function getDefaultGuardName(): string
@@ -162,7 +166,11 @@ trait HasAccessControl
             $this->permissions()->updateExistingPivot($permissionId, ['effect' => $effect]);
             return;
         }
-        $this->permissions()->attach($permissionId, ['effect' => $effect]);
+        $tenantId = $this->currentAccessControlTenantId();
+        $this->permissions()->attach($permissionId, [
+            'effect' => $effect,
+            'tenant_id' => $tenantId === null ? '' : (string) $tenantId,
+        ]);
     }
 
     protected function currentAccessControlTenantId(): int|string|null

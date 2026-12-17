@@ -272,6 +272,8 @@ class AccessControlTest extends TestCase
 
         $migration = require __DIR__.'/../../database/migrations/2026_01_01_000001_create_itmosoft_access_control_tables.php';
         $migration->up();
+        $tenantMigration = require __DIR__.'/../../database/migrations/2026_01_02_000001_add_tenant_scope_to_direct_permissions.php';
+        $tenantMigration->up();
 
         $schema = $this->app['db']->connection()->getSchemaBuilder();
         foreach ([
@@ -288,7 +290,8 @@ class AccessControlTest extends TestCase
         $this->assertTrue($schema->hasColumn('qa_acl_user_role_assignments', 'acl_role_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_role_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_permission_id'));
-
+        $this->assertTrue($schema->hasColumn('qa_acl_user_permission_assignments', 'tenant_id'));
+        $tenantMigration->down();
         $migration->down();
         foreach ([
             'qa_acl_user_roles',
@@ -302,6 +305,7 @@ class AccessControlTest extends TestCase
 
         // A rollback must release all table/index names so the migration is repeatable.
         $migration->up();
+        $tenantMigration->up();
         foreach ([
             'qa_acl_user_roles',
             'qa_acl_user_permissions',
@@ -311,6 +315,7 @@ class AccessControlTest extends TestCase
         ] as $table) {
             $this->assertTrue($schema->hasTable($table), "Expected {$table} to be recreated.");
         }
+        $tenantMigration->down();
         $migration->down();
     }
 
@@ -359,6 +364,34 @@ class AccessControlTest extends TestCase
 
         $this->expectException(AuthorizationException::class);
         $user->assignRole($foreignRole);
+    }
+
+
+    public function test_direct_permissions_are_isolated_by_active_tenant(): void
+    {
+        $tenantId = 'tenant-uuid-a';
+        $this->app['config']->set('access-control.tenant_id_resolver', function () use (&$tenantId) {
+            return $tenantId;
+        });
+
+        Permission::create(['name' => 'tenant.reports.export', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Multi-tenant user']);
+
+        $user->givePermissionTo('tenant.reports.export');
+        $this->assertTrue($user->hasPermissionTo('tenant.reports.export'));
+
+        $tenantId = 'tenant-uuid-b';
+        $this->assertFalse($user->hasPermissionTo('tenant.reports.export'));
+        $user->denyPermissionTo('tenant.reports.export');
+        $this->assertFalse($user->hasPermissionTo('tenant.reports.export'));
+
+        $tenantId = 'tenant-uuid-a';
+        $this->assertTrue($user->hasPermissionTo('tenant.reports.export'));
+
+        $tenantId = 'tenant-uuid-b';
+        $user->revokePermissionTo('tenant.reports.export');
+        $tenantId = 'tenant-uuid-a';
+        $this->assertTrue($user->hasPermissionTo('tenant.reports.export'));
     }
 
     public function test_tenant_role_is_available_only_in_its_active_tenant_context(): void

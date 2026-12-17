@@ -86,7 +86,7 @@ Roles have a nullable `tenant_id`. Global roles use `tenant_id = null`. Configur
  'tenant_id_resolver' => fn () => app(\App\Tenancy\CurrentTenant::class)->id(),
 ```
 
-The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
+The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. Role `tenant_id` currently uses an unsigned big integer, so tenant IDs used for roles must be integer IDs. Direct user grants and denials are also tenant-scoped: the pivot records the active tenant ID, and a direct grant/denial in one tenant does not carry into another. Without a tenant resolver, direct permissions use the global context. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
 
 ## Configuration
 

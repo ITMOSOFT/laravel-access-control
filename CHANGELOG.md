@@ -54,3 +54,11 @@
 - Fixed the `role_has_permissions` migration callback to capture the table-specific index-name generator.
 - Reviewed all migration schema callbacks for missing closure captures.
 - No API or schema behavior changes beyond making the migration execute correctly.
+
+## 0.3.6 - QA
+
+- Scope direct user permission grants and denials to the active tenant context.
+- Keep role tenant IDs on the existing unsigned-big-integer schema; direct-permission tenant keys are stored as strings to support integer and string resolver values.
+- Keep generated index and constraint names within PostgreSQL's 63-character identifier limit.
+- Add a forward migration that scopes existing direct-permission pivot records to a global/tenant context without requiring a fresh database.
+- Add a forward migration for existing installations and tenant-isolation regression coverage.
