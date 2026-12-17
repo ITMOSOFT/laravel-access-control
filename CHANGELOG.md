@@ -1,3 +1,25 @@
+## [0.3.11] - 2026-12-17
+
+### Fixed
+- Enforced configured model classes when removing or checking Role objects.
+- Enforced the configured Permission model class for object-based permission checks and assignments.
+- Added regression coverage for objects instantiated from non-configured base models.
+
+# Changelog
+
+## [0.3.9] - QA
+
+- Reject Permission model objects whose guard does not match the target user's or role's guard.
+- Verify object arguments refer to a persisted permission row in the configured permission model.
+- Prevent silently assigning a same-named permission from a different guard.
+- Add regression tests for direct-user and role permission assignment using cross-guard objects.
+
+## [0.3.7] - QA
+
+- Add an upgrade-path regression test using a pre-existing direct-permission pivot table with a populated denial row.
+- Verify the forward migration preserves existing rows as global assignments and adds tenant scope to the primary key.
+- Verify rollback restores the legacy key shape without losing the existing permission effect.
+
 # Changelog
 
 ## [0.3.5] - QA
@@ -62,3 +84,15 @@
 - Keep generated index and constraint names within PostgreSQL's 63-character identifier limit.
 - Add a forward migration that scopes existing direct-permission pivot records to a global/tenant context without requiring a fresh database.
 - Add a forward migration for existing installations and tenant-isolation regression coverage.
+
+## v0.3.8 (QA)
+- Role and permission object checks now validate the exact model ID and guard, avoiding false positives when another guard has a same-named role or permission.
+- Added regression tests for same-name role and permission objects across guards.
+
+
+## v0.3.10 (QA)
+
+- Reject unsaved role objects during role assignment.
+- Require role objects to match the configured role model.
+- Verify the exact role row exists in the configured role store, has the target guard, and is available in the active tenant context before attaching it.
+- Added regression tests for unsaved and non-configured role objects.

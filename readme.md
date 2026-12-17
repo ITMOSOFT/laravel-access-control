@@ -124,3 +124,26 @@ MIT
 ### Per-model guard names
 
 If the authenticatable model has a `guard_name` attribute, the package uses that value for role and permission checks. Otherwise it falls back to `access-control.default_guard`. Role model instances from a different guard are rejected during assignment and removal.
+
+## Upgrading direct-permission tenant scope
+
+The package's forward migration adds `tenant_id` to the direct-permission pivot and rebuilds its primary key. Existing rows receive the empty-string global tenant key, preserving their current allow/deny effect. Back up the database before deploying migrations. If you roll back after creating tenant-specific direct assignments, review those records first: removing tenant scope can make otherwise distinct assignments collide under the legacy primary key.
+
+### Object-based checks
+
+When passing a `Role` or `Permission` model instance to `hasRole()` or `hasPermissionTo()`, the package checks that exact record and its guard. A same-named record belonging to another guard (or a role outside the active tenant relationship) does not satisfy the check. String arguments continue to resolve by name within the current guard and tenant context.
+
+
+### Permission model object guard validation
+
+When passing a `Permission` model instance to `givePermissionTo()`, `denyPermissionTo()`, `revokePermissionTo()`, or a Role permission method, the package validates that the persisted permission belongs to the target guard. A same-named permission from another guard is rejected; use the permission name when you intend normal lookup within the target guard.
+
+
+### Role object assignment validation
+
+When assigning a `Role` object, the package requires a persisted instance of the configured role model. The row must still exist in the configured role table, match the user's guard, and be available in the active tenant context. Use a role name when you want the package to resolve the configured model automatically.
+
+
+### Configured model object validation
+
+Object-based role and permission operations require instances of the model classes configured in `access-control.models`. This applies to role assignment, removal and checks, as well as direct permission assignment and checks. Use names when you want the package to resolve records through the configured models.

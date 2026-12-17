@@ -212,6 +212,25 @@ class AccessControlTest extends TestCase
         $user->assignRole($apiRole);
     }
 
+    public function test_role_assignment_rejects_an_unsaved_role_object(): void
+    {
+        $user = TestUser::create(['name' => 'Test']);
+        $unsavedRole = new Role(['name' => 'temporary-admin', 'guard_name' => 'web']);
+
+        $this->expectException(AuthorizationException::class);
+        $user->assignRole($unsavedRole);
+    }
+
+    public function test_role_assignment_rejects_an_object_outside_the_configured_role_model(): void
+    {
+        $this->app['config']->set('access-control.models.role', CustomRole::class);
+        $baseRole = Role::create(['name' => 'base-admin', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        $this->expectException(AuthorizationException::class);
+        $user->assignRole($baseRole);
+    }
+
     public function test_role_or_permission_middleware_accepts_either_ability(): void
     {
         Permission::create(['name' => 'reports.view', 'guard_name' => 'web']);
@@ -334,6 +353,58 @@ class AccessControlTest extends TestCase
         $this->assertTrue($user->hasPermissionTo('api.orders.view'));
     }
 
+
+    public function test_permission_object_from_another_guard_cannot_be_assigned_directly_to_a_user(): void
+    {
+        $webPermission = Permission::create(['name' => 'shared.permission', 'guard_name' => 'web']);
+        $apiPermission = Permission::create(['name' => 'shared.permission', 'guard_name' => 'api']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        try {
+            $user->givePermissionTo($apiPermission);
+            $this->fail('Expected a permission guard mismatch to be rejected.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertFalse($user->hasPermissionTo($webPermission));
+            $this->assertFalse($user->hasPermissionTo('shared.permission'));
+        }
+    }
+
+    public function test_permission_object_from_another_guard_cannot_be_assigned_to_a_role(): void
+    {
+        $webPermission = Permission::create(['name' => 'shared.permission', 'guard_name' => 'web']);
+        $apiPermission = Permission::create(['name' => 'shared.permission', 'guard_name' => 'api']);
+        $role = Role::create(['name' => 'web-manager', 'guard_name' => 'web']);
+
+        try {
+            $role->givePermissionTo($apiPermission);
+            $this->fail('Expected a permission guard mismatch to be rejected.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertFalse($role->permissions()->whereKey($webPermission->getKey())->exists());
+        }
+    }
+
+    public function test_has_role_with_a_role_object_checks_the_exact_role_and_guard(): void
+    {
+        $webRole = Role::create(['name' => 'operator', 'guard_name' => 'web']);
+        $apiRole = Role::create(['name' => 'operator', 'guard_name' => 'api']);
+        $user = TestUser::create(['name' => 'Test']);
+        $user->assignRole($webRole);
+
+        $this->assertTrue($user->hasRole($webRole));
+        $this->assertFalse($user->hasRole($apiRole));
+    }
+
+    public function test_has_permission_with_a_permission_object_checks_the_exact_permission_and_guard(): void
+    {
+        $webPermission = Permission::create(['name' => 'records.view', 'guard_name' => 'web']);
+        $apiPermission = Permission::create(['name' => 'records.view', 'guard_name' => 'api']);
+        $user = TestUser::create(['name' => 'Test']);
+        $user->givePermissionTo($webPermission);
+
+        $this->assertTrue($user->hasPermissionTo($webPermission));
+        $this->assertFalse($user->hasPermissionTo($apiPermission));
+    }
+
     public function test_removing_role_object_from_a_different_guard_is_rejected(): void
     {
         $webRole = Role::create(['name' => 'web-admin', 'guard_name' => 'web']);
@@ -366,6 +437,64 @@ class AccessControlTest extends TestCase
         $user->assignRole($foreignRole);
     }
 
+
+    public function test_tenant_scope_upgrade_preserves_existing_direct_permission_rows_as_global(): void
+    {
+        $this->app['config']->set('access-control.table_prefix', 'legacy_acl_');
+        $this->app['config']->set('access-control.tables', [
+            'model_has_permissions' => 'model_has_permissions',
+        ]);
+
+        $tableName = 'legacy_acl_model_has_permissions';
+        $legacyPrimaryName = function (string $table): string {
+            $hash = substr(sha1($table), 0, 8);
+            $suffix = 'model_primary';
+            $maxBaseLength = 63 - strlen($hash) - strlen($suffix) - 2;
+            $base = preg_replace('/[^a-zA-Z0-9_]/', '_', $table);
+
+            return substr($base, 0, $maxBaseLength).'_'.$hash.'_'.$suffix;
+        };
+
+        $schema = $this->app['db']->connection()->getSchemaBuilder();
+        $schema->create($tableName, function ($table) use ($legacyPrimaryName, $tableName): void {
+            $table->unsignedBigInteger('permission_id');
+            $table->string('model_type');
+            $table->unsignedBigInteger('model_id');
+            $table->string('effect')->default('allow');
+            $table->primary(
+                ['permission_id', 'model_type', 'model_id'],
+                $legacyPrimaryName($tableName)
+            );
+        });
+
+        $schema->getConnection()->table($tableName)->insert([
+            'permission_id' => 17,
+            'model_type' => TestUser::class,
+            'model_id' => 29,
+            'effect' => 'deny',
+        ]);
+
+        $tenantMigration = require __DIR__.'/../../database/migrations/2026_01_02_000001_add_tenant_scope_to_direct_permissions.php';
+        $tenantMigration->up();
+
+        $row = $schema->getConnection()->table($tableName)->first();
+        $this->assertNotNull($row);
+        $this->assertSame(17, (int) $row->permission_id);
+        $this->assertSame(TestUser::class, $row->model_type);
+        $this->assertSame(29, (int) $row->model_id);
+        $this->assertSame('deny', $row->effect);
+        $this->assertSame('', $row->tenant_id);
+
+        $indexes = $schema->getIndexes($tableName);
+        $primary = collect($indexes)->first(fn (array $index): bool => (bool) ($index['primary'] ?? false));
+        $this->assertContains('tenant_id', $primary['columns'] ?? []);
+
+        $tenantMigration->down();
+        $restored = $schema->getConnection()->table($tableName)->first();
+        $this->assertSame('deny', $restored->effect);
+        $this->assertFalse($schema->hasColumn($tableName, 'tenant_id'));
+        $schema->drop($tableName);
+    }
 
     public function test_direct_permissions_are_isolated_by_active_tenant(): void
     {
@@ -412,4 +541,43 @@ class AccessControlTest extends TestCase
         $this->app['config']->set('access-control.tenant_id_resolver', fn () => 99);
         $this->assertFalse($user->hasRole('tenant-manager'));
     }
+
+    public function test_remove_role_rejects_an_object_outside_the_configured_role_model(): void
+    {
+        $this->app['config']->set('access-control.models.role', CustomRole::class);
+        $baseRole = Role::create(['name' => 'base-admin', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        $this->expectException(AuthorizationException::class);
+        $user->removeRole($baseRole);
+    }
+
+    public function test_has_role_rejects_an_object_outside_the_configured_role_model(): void
+    {
+        $this->app['config']->set('access-control.models.role', CustomRole::class);
+        $baseRole = Role::create(['name' => 'base-admin', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        $this->assertFalse($user->hasRole($baseRole));
+    }
+
+    public function test_permission_assignment_rejects_an_object_outside_the_configured_permission_model(): void
+    {
+        $this->app['config']->set('access-control.models.permission', CustomPermission::class);
+        $basePermission = Permission::create(['name' => 'base.view', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        $this->expectException(InvalidArgumentException::class);
+        $user->givePermissionTo($basePermission);
+    }
+
+    public function test_has_permission_rejects_an_object_outside_the_configured_permission_model(): void
+    {
+        $this->app['config']->set('access-control.models.permission', CustomPermission::class);
+        $basePermission = Permission::create(['name' => 'base.view', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+
+        $this->assertFalse($user->hasPermissionTo($basePermission));
+    }
+
 }

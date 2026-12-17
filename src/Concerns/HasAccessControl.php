@@ -43,13 +43,32 @@ trait HasAccessControl
     {
         $ids = collect($roles)->flatten()->map(function ($role) {
             if ($role instanceof Role) {
+                $roleModel = config('access-control.models.role', Role::class);
+                $authorizationException = \Illuminate\Auth\Access\AuthorizationException::class;
+
+                if (! $role instanceof $roleModel || ! $role->exists || $role->getKey() === null) {
+                    throw new $authorizationException('The supplied role must be a persisted instance of the configured role model.');
+                }
+
                 if ((string) $role->guard_name !== (string) $this->getDefaultGuardName()) {
-                    throw new \Illuminate\Auth\Access\AuthorizationException('The role guard does not match the user guard.');
+                    throw new $authorizationException('The role guard does not match the user guard.');
                 }
 
                 $tenantId = $this->currentAccessControlTenantId();
                 if ($role->tenant_id !== null && (string) $role->tenant_id !== (string) $tenantId) {
-                    throw new \Illuminate\Auth\Access\AuthorizationException('The role does not belong to the active tenant.');
+                    throw new $authorizationException('The role does not belong to the active tenant.');
+                }
+
+                // Confirm the exact object still represents a row in the configured
+                // role table and is available in the active tenant context.
+                $exists = $roleModel::query()
+                    ->whereKey($role->getKey())
+                    ->where('guard_name', $this->getDefaultGuardName())
+                    ->availableForTenant($tenantId)
+                    ->exists();
+
+                if (! $exists) {
+                    throw new $authorizationException('The supplied role does not exist in the configured role store.');
                 }
 
                 return $role->getKey();
@@ -87,6 +106,12 @@ trait HasAccessControl
     {
         $ids = collect($roles)->flatten()->map(function ($role) {
             if ($role instanceof Role) {
+                $roleModel = config('access-control.models.role', Role::class);
+
+                if (! $role instanceof $roleModel || ! $role->exists || $role->getKey() === null) {
+                    throw new \Illuminate\Auth\Access\AuthorizationException('The supplied role must be a persisted instance of the configured role model.');
+                }
+
                 if ((string) $role->guard_name !== (string) $this->getDefaultGuardName()) {
                     throw new \Illuminate\Auth\Access\AuthorizationException('The role guard does not match the user guard.');
                 }
@@ -108,8 +133,21 @@ trait HasAccessControl
 
     public function hasRole(string|Role $role): bool
     {
-        $name = $role instanceof Role ? $role->name : $role;
-        return $this->roles()->where('name', $name)->where('guard_name', $this->getDefaultGuardName())->exists();
+        $roles = $this->roles()->where('guard_name', $this->getDefaultGuardName());
+
+        if ($role instanceof Role) {
+            $roleModel = config('access-control.models.role', Role::class);
+
+            if (! $role instanceof $roleModel || (string) $role->guard_name !== (string) $this->getDefaultGuardName() || ! $role->exists) {
+                return false;
+            }
+
+            // Object checks must identify the exact role, not another role with
+            // the same name that happens to belong to the user's guard/tenant.
+            return $roles->whereKey($role->getKey())->exists();
+        }
+
+        return $roles->where('name', $role)->exists();
     }
 
     public function hasAnyRole(...$roles): bool
@@ -143,12 +181,34 @@ trait HasAccessControl
 
     public function hasPermissionTo(string|Permission $permission): bool
     {
-        $name = $permission instanceof Permission ? $permission->name : $permission;
         $guard = $this->getDefaultGuardName();
-        $direct = $this->permissions()->where('name', $name)->where('guard_name', $guard)->first();
+        $permissionId = null;
+        $name = $permission;
+
+        if ($permission instanceof Permission) {
+            $permissionModel = config('access-control.models.permission', Permission::class);
+
+            if (! $permission instanceof $permissionModel || (string) $permission->guard_name !== (string) $guard || ! $permission->exists) {
+                return false;
+            }
+
+            $permissionId = $permission->getKey();
+        }
+
+        $directQuery = $this->permissions()->where('guard_name', $guard);
+        $direct = $permissionId !== null
+            ? $directQuery->whereKey($permissionId)->first()
+            : $directQuery->where('name', $name)->first();
+
         if ($direct && $direct->pivot->effect === 'deny') return false;
         if ($direct && $direct->pivot->effect === 'allow') return true;
-        return $this->roles()->where('guard_name', $guard)->whereHas('permissions', fn ($q) => $q->where('name', $name)->where('guard_name', $guard))->exists();
+
+        return $this->roles()->where('guard_name', $guard)->whereHas('permissions', function ($query) use ($permissionId, $name, $guard): void {
+            $query->where('guard_name', $guard);
+            $permissionId !== null
+                ? $query->whereKey($permissionId)
+                : $query->where('name', $name);
+        })->exists();
     }
 
     public function hasAnyPermission(...$permissions): bool
