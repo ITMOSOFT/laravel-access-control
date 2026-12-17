@@ -22,18 +22,29 @@ class Role extends Model
         }
     }
 
+    /**
+     * Keep the legacy BIGINT tenant_id column populated for numeric tenant IDs,
+     * while tenant_scope is the canonical string key and supports UUID/ULID IDs.
+     */
     protected function setTenantIdAttribute($value): void
     {
-        $this->attributes['tenant_id'] = $value;
-        $this->attributes['tenant_scope'] = $value === null || $value === '' ? '' : (string) $value;
+        $tenantScope = $value === null || $value === '' ? '' : (string) $value;
+        $this->attributes['tenant_scope'] = $tenantScope;
+
+        $integerTenantId = filter_var($tenantScope, FILTER_VALIDATE_INT);
+        $this->attributes['tenant_id'] = $tenantScope !== ''
+            && $integerTenantId !== false
+            && $integerTenantId >= 0
+                ? $integerTenantId
+                : null;
     }
 
-    protected static function booted(): void
+    /** Preserve the public tenant_id API for UUID/ULID tenant identifiers. */
+    protected function getTenantIdAttribute($value): int|string|null
     {
-        static::saving(function (self $role): void {
-            $tenantId = $role->getAttribute('tenant_id');
-            $role->setAttribute('tenant_scope', $tenantId === null || $tenantId === '' ? '' : (string) $tenantId);
-        });
+        $tenantScope = $this->attributes['tenant_scope'] ?? null;
+
+        return is_string($tenantScope) && $tenantScope !== '' ? $tenantScope : $value;
     }
 
     protected $casts = ['is_system' => 'boolean'];
@@ -67,7 +78,11 @@ class Role extends Model
 
     public function scopeAvailableForTenant($query, $tenantId = null)
     {
-        return $tenantId === null ? $query->whereNull('tenant_id') : $query->where(fn ($q) => $q->whereNull('tenant_id')->orWhere('tenant_id', $tenantId));
+        $tenantScope = $tenantId === null || $tenantId === '' ? '' : (string) $tenantId;
+
+        return $tenantScope === ''
+            ? $query->where('tenant_scope', '')
+            : $query->where(fn ($q) => $q->where('tenant_scope', '')->orWhere('tenant_scope', $tenantScope));
     }
 
     public function givePermissionTo(...$permissions): static

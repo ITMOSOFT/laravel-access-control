@@ -1,4 +1,17 @@
+## [Unreleased]
+
+### Fixed
+- Treat a null in-memory `tenant_scope` on a newly created global role as the global scope during role assignment and removal. Database defaults are not guaranteed to be hydrated into a newly created Eloquent model.
+
 # Changelog
+
+## Unreleased
+
+- Use the normalized string tenant scope as the canonical role tenant key, supporting UUID/ULID tenant identifiers without changing the legacy BIGINT tenant column.
+- Keep tenant-scoped role relationships and role availability checks consistent with the normalized tenant key.
+- Add a temporary supporting index before replacing the direct-permission pivot primary key so MySQL foreign keys remain valid during migration.
+- Add regression coverage for UUID tenant role isolation.
+
 
 ## [0.4.5] - Consolidated QA
 

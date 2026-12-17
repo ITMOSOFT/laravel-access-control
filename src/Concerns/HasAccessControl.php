@@ -15,9 +15,14 @@ trait HasAccessControl
         $relation = $this->morphToMany(config('access-control.models.role'), 'model', config('access-control.table_prefix', 'itmosoft_').(config('access-control.tables.model_has_roles', 'model_has_roles')), config('access-control.column_names.model_morph_key', 'model_id'), config('access-control.column_names.role_pivot_key', 'role_id'));
         $resolver = config('access-control.tenant_id_resolver');
         $tenantId = is_callable($resolver) ? $resolver() : null;
-        return $relation->where(fn ($query) => $tenantId === null
-            ? $query->whereNull('tenant_id')
-            : $query->whereNull('tenant_id')->orWhere('tenant_id', $tenantId));
+        $roleModel = config('access-control.models.role', Role::class);
+        $roleTable = (new $roleModel())->getTable();
+        $tenantScope = $tenantId === null || $tenantId === '' ? '' : (string) $tenantId;
+
+        return $relation->where(fn ($query) => $tenantScope === ''
+            ? $query->where($roleTable.'.tenant_scope', '')
+            : $query->where($roleTable.'.tenant_scope', '')
+                ->orWhere($roleTable.'.tenant_scope', $tenantScope));
     }
 
     public function permissions(): MorphToMany
@@ -57,7 +62,13 @@ trait HasAccessControl
                 }
 
                 $tenantId = $this->currentAccessControlTenantId();
-                if ($role->tenant_id !== null && (string) $role->tenant_id !== (string) $tenantId) {
+                // Database defaults are not necessarily hydrated on a newly
+                // created Eloquent model. Treat null and empty tenant_scope as
+                // the same global-role value.
+                $roleTenantScope = (string) ($role->tenant_scope ?? '');
+                $activeTenantScope = (string) ($tenantId ?? '');
+
+                if ($roleTenantScope !== '' && $roleTenantScope !== $activeTenantScope) {
                     throw new $authorizationException('The role does not belong to the active tenant.');
                 }
 
@@ -141,7 +152,10 @@ trait HasAccessControl
                 }
 
                 $tenantId = $this->currentAccessControlTenantId();
-                if ($role->tenant_id !== null && (string) $role->tenant_id !== (string) $tenantId) {
+                $roleTenantScope = (string) ($role->tenant_scope ?? '');
+                $activeTenantScope = (string) ($tenantId ?? '');
+
+                if ($roleTenantScope !== '' && $roleTenantScope !== $activeTenantScope) {
                     return null;
                 }
 

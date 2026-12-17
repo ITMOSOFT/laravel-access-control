@@ -157,6 +157,10 @@ class AccessControlTest extends TestCase
         $otherTenantRole = Role::create(['name' => 'other-tenant-admin', 'guard_name' => 'web', 'tenant_id' => 99]);
         $user = TestUser::create(['name' => 'Tenant user']);
 
+        // A newly-created global role may still have a null tenant_scope
+        // in its in-memory attributes because the empty-string default is
+        // supplied by the database, not hydrated back into the model.
+        $this->assertNull($globalRole->tenant_scope);
         $user->assignRole($globalRole, $tenantRole);
 
         $tenantId = 99;
@@ -608,6 +612,34 @@ class AccessControlTest extends TestCase
         $user->revokePermissionTo('tenant.reports.export');
         $tenantId = 'tenant-uuid-a';
         $this->assertTrue($user->hasPermissionTo('tenant.reports.export'));
+    }
+
+    public function test_uuid_tenant_roles_are_supported_and_isolated(): void
+    {
+        $tenantId = 'tenant-uuid-a';
+        $this->app['config']->set('access-control.tenant_id_resolver', function () use (&$tenantId) {
+            return $tenantId;
+        });
+
+        $role = Role::create([
+            'name' => 'uuid-tenant-manager',
+            'guard_name' => 'web',
+            'tenant_id' => $tenantId,
+        ]);
+
+        $this->assertSame($tenantId, (string) $role->tenant_id);
+        $this->assertSame($tenantId, $role->tenant_scope);
+        $this->assertNull(DB::table('itmosoft_roles')->where('id', $role->id)->value('tenant_id'));
+
+        $user = TestUser::create(['name' => 'UUID tenant user']);
+        $user->assignRole($role);
+        $this->assertTrue($user->hasRole('uuid-tenant-manager'));
+
+        $tenantId = 'tenant-uuid-b';
+        $this->assertFalse($user->hasRole('uuid-tenant-manager'));
+
+        $tenantId = 'tenant-uuid-a';
+        $this->assertTrue($user->hasRole('uuid-tenant-manager'));
     }
 
     public function test_tenant_role_is_available_only_in_its_active_tenant_context(): void

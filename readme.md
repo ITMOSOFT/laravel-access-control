@@ -79,14 +79,14 @@ For Livewire actions, always authorize inside the action or use Laravel policies
 
 ## Optional tenant-scoped roles
 
-Roles have a nullable `tenant_id`. Global roles use `tenant_id = null`. A normalized internal `tenant_scope` key is maintained by the Role model so the database can enforce unique role names consistently for global roles and per-tenant roles across SQLite, MySQL, and PostgreSQL. Do not write `tenant_scope` directly. Configure `tenant_id_resolver` with a callable returning the trusted current tenant ID. Role lookup/assignment in the host application should explicitly constrain tenant roles to global or the active tenant. The package does not resolve tenants, create tenant contexts, or replace `itmosoft/laravel-multitenancy`.
+Roles expose a nullable `tenant_id`; global roles use an empty internal tenant scope. The normalized internal `tenant_scope` string is the canonical tenant key and supports integer, UUID, and ULID tenant identifiers while preserving the legacy numeric `tenant_id` database column for existing installations. For non-numeric identifiers, the physical `tenant_id` column remains null and the full identifier is stored in `tenant_scope`. Do not write `tenant_scope` directly. Configure `tenant_id_resolver` with a callable returning the trusted current tenant ID. Role lookup/assignment is scoped to global roles plus the active tenant. The package does not resolve tenants, create tenant contexts, or replace `itmosoft/laravel-multitenancy`.
 
 ```php
 // config/access-control.php
  'tenant_id_resolver' => fn () => app(\App\Tenancy\CurrentTenant::class)->id(),
 ```
 
-The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. Role names are unique within a guard and tenant scope, including the global scope. Role `tenant_id` currently uses an unsigned big integer, so tenant IDs used for roles must be integer IDs. Direct user grants and denials are also tenant-scoped: the pivot records the active tenant ID, and a direct grant/denial in one tenant does not carry into another. Without a tenant resolver, direct permissions use the global context. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
+The package checks tenant compatibility when assigning a Role model instance and filters role relationships to global roles plus the active tenant's roles. Role names are unique within a guard and tenant scope, including the global scope. The internal `tenant_scope` key supports integer, UUID, and ULID tenant IDs for roles. Numeric IDs are also retained in the legacy unsigned-big-integer `tenant_id` column; non-numeric IDs are stored only in `tenant_scope`. Direct user grants and denials are also tenant-scoped: the pivot records the active tenant ID, and a direct grant/denial in one tenant does not carry into another. Without a tenant resolver, direct permissions use the global context. The tenant resolver must return a trusted server-side tenant ID; the host application remains responsible for tenant lifecycle and authorization of role administration.
 
 ## Configuration
 

@@ -31,6 +31,20 @@ return new class extends Migration {
         $primaryColumns = $primary['columns'] ?? [];
 
         if (! in_array('tenant_id', $primaryColumns, true)) {
+            // MySQL needs a child-side index for the FK while the primary key is replaced.
+            // Laravel issues DROP PRIMARY KEY and ADD PRIMARY KEY as separate ALTERs.
+            $supportIndexName = $indexName('related_support_index');
+            $hasSupportIndex = collect($indexes)->contains(fn (array $index): bool =>
+                ! (bool) ($index['primary'] ?? false)
+                && ($index['columns'][0] ?? null) === $permissionPivotKey
+            );
+
+            if (! $hasSupportIndex) {
+                Schema::table($tableName, function (Blueprint $table) use ($permissionPivotKey, $supportIndexName): void {
+                    $table->index($permissionPivotKey, $supportIndexName);
+                });
+            }
+
             $oldPrimaryName = $primary['name'] ?? $this->indexName($tableName, 'model_primary');
             Schema::table($tableName, function (Blueprint $table) use ($oldPrimaryName, $permissionPivotKey, $morphKey, $indexName): void {
                 $table->dropPrimary($oldPrimaryName);
@@ -75,6 +89,14 @@ return new class extends Migration {
                     [$permissionPivotKey, 'model_type', $morphKey],
                     $indexName('model_primary')
                 );
+            });
+        }
+
+        $indexes = Schema::getIndexes($tableName);
+        $supportIndexName = $indexName('related_support_index');
+        if (collect($indexes)->contains(fn (array $index): bool => ($index['name'] ?? null) === $supportIndexName)) {
+            Schema::table($tableName, function (Blueprint $table) use ($supportIndexName): void {
+                $table->dropIndex($supportIndexName);
             });
         }
 
