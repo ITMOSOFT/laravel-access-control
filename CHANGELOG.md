@@ -151,3 +151,13 @@
 - Corrected nested `whereHas('permissions')` authorization checks for non-default guards.
 - Preserved configured custom role and permission table names in relationship constraints.
 - Addresses the v0.4.2 regression where SQLite interpreted a column-qualified string value as an identifier and authorization returned false for API-guard permissions.
+
+
+## [0.5.0] - Consolidated final compatibility QA
+
+- Added a forward migration for a role-key lookup index on the role-permission pivot, improving the role-to-permission relationship query path without changing existing pivot data.
+- Made user-to-role assignment and role-to-permission assignment conflict-safe and idempotent using database-native insert-or-ignore semantics.
+- Serialized concurrent `syncRoles()` calls for the same persisted subject with a row lock inside the existing transaction on engines that support row-level locking.
+- Added regression coverage for repeated assignment calls, immediate direct allow/deny/revoke behavior, pivot index creation/rollback, and custom pivot-column migrations.
+- Removed the hard-coded PHPUnit `DB_CONNECTION=testing` environment value so the CI matrix can select SQLite, MySQL, or PostgreSQL through its job environment.
+- Updated documentation for database-backed authorization (no cache), concurrency semantics, performance indexes, and release verification requirements.

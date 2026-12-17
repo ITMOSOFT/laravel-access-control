@@ -108,7 +108,7 @@ The package checks tenant compatibility when assigning a Role model instance and
 
 ## Cache behavior
 
-Authorization checks are currently evaluated against the database. The manager exposes a cache-invalidation extension point, but this release does not cache permissions or authorization results.
+Authorization checks are currently evaluated against the database; there is intentionally no permission-result cache in this release. This avoids stale authorization after grants, denials, role changes, or revocations. The manager exposes a cache-invalidation extension point for a future cache implementation. Direct permission writes use a database upsert, repeated role and role-permission assignments use conflict-safe inserts, and role synchronization locks the subject row within a transaction on database engines that support row locks. The role-permission pivot has a dedicated role-key lookup index so both directions of the many-to-many relationship can use an index.
 
 ## Tests
 
@@ -118,7 +118,7 @@ composer install
 composer test
 ```
 
-The GitHub Actions workflow runs the suite across PHP 8.3/8.4, Laravel 12/13, and SQLite/MySQL/PostgreSQL. The current consolidated QA suite contains 44 feature tests. Local tests default to SQLite; set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` to run against another driver.
+The GitHub Actions workflow runs the suite across PHP 8.3/8.4, Laravel 12/13, and SQLite/MySQL 8.4/PostgreSQL 16. The workflow selects Orchestra Testbench 10 for Laravel 12 and Testbench 11 for Laravel 13, then resolves the matching Illuminate dependencies for each matrix job. The current consolidated QA suite contains 48 feature tests. Local tests default to SQLite; set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD` to run against another driver. The test bootstrap honors the external `DB_CONNECTION` value so the CI matrix actually exercises each configured database.
 
 ## License
 MIT
@@ -149,3 +149,16 @@ When assigning a `Role` object, the package requires a persisted instance of the
 ### Configured model object validation
 
 Object-based role and permission operations require instances of the model classes configured in `access-control.models`. This applies to role assignment, removal and checks, as well as direct permission assignment and checks. Use names when you want the package to resolve records through the configured models.
+
+
+## Concurrency and database performance
+
+- Direct user permission effects are written with a single upsert against the composite pivot key. Concurrent allow/deny writes for the same subject, permission, and tenant resolve to one row; the last committed write determines the final effect.
+- Role assignment and role-permission assignment use conflict-safe inserts, making repeated or concurrent duplicate grants idempotent.
+- `syncRoles()` locks the persisted subject row inside its transaction on MySQL and PostgreSQL before detaching/replacing the current tenant-visible role assignments. SQLite does not provide row-level `FOR UPDATE`; the transaction still protects rollback atomicity, but SQLite should not be treated as a concurrency stress-test substitute for the production engine.
+- The role-permission pivot has an index on the role foreign key. The permission foreign key is the leading column of the pivot primary key. Direct permission pivots are indexed by model type, model key, and tenant key.
+- There is no application cache to invalidate. Permission changes are visible on the next database-backed check. This trades some read performance for predictable revocation semantics.
+
+## Final QA scope
+
+The consolidated QA workflow covers Laravel 12/13 and PHP 8.3/8.4 on SQLite, MySQL 8.4, and PostgreSQL 16. It executes the same feature suite against each database, including schema creation, migration rollback/recreation, custom table/pivot names, tenant migrations, and conflict-safe assignment behavior. A configured workflow is not itself proof of compatibility: release only after all matrix jobs complete successfully.

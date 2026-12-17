@@ -311,6 +311,8 @@ class AccessControlTest extends TestCase
         $tenantMigration->up();
         $roleScopeMigration = require __DIR__.'/../../database/migrations/2026_01_03_000001_enforce_tenant_aware_role_uniqueness.php';
         $roleScopeMigration->up();
+        $rolePermissionIndexMigration = require __DIR__.'/../../database/migrations/2026_01_04_000001_add_role_permission_lookup_index.php';
+        $rolePermissionIndexMigration->up();
 
         $schema = $this->app['db']->connection()->getSchemaBuilder();
         foreach ([
@@ -328,6 +330,26 @@ class AccessControlTest extends TestCase
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_role_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_role_permission_assignments', 'acl_permission_id'));
         $this->assertTrue($schema->hasColumn('qa_acl_user_permission_assignments', 'tenant_id'));
+
+        // Exercise the package mutators against the configured table and pivot
+        // names, not just the schema, so custom installations are covered.
+        $this->app['config']->set('access-control.models.role', CustomRole::class);
+        $this->app['config']->set('access-control.models.permission', CustomPermission::class);
+        $permission = CustomPermission::create(['name' => 'custom.role.view', 'guard_name' => 'web']);
+        $directPermission = CustomPermission::create(['name' => 'custom.direct.view', 'guard_name' => 'web']);
+        $customRole = CustomRole::create(['name' => 'custom-role', 'guard_name' => 'web']);
+        $customRole->givePermissionTo($permission);
+        $user = TestUser::create(['name' => 'Custom schema user']);
+        $user->assignRole($customRole);
+        $user->givePermissionTo($directPermission);
+
+        $this->assertTrue($user->hasRole('custom-role'));
+        $this->assertTrue($user->hasPermissionTo('custom.role.view'));
+        $this->assertTrue($user->hasPermissionTo('custom.direct.view'));
+        $this->assertSame(1, DB::table('qa_acl_role_permission_assignments')->where('acl_role_id', $customRole->getKey())->where('acl_permission_id', $permission->getKey())->count());
+        $this->assertSame(1, DB::table('qa_acl_user_role_assignments')->where('acl_role_id', $customRole->getKey())->where('subject_id', $user->getKey())->count());
+
+        $rolePermissionIndexMigration->down();
         $roleScopeMigration->down();
         $tenantMigration->down();
         $migration->down();
@@ -345,6 +367,7 @@ class AccessControlTest extends TestCase
         $migration->up();
         $tenantMigration->up();
         $roleScopeMigration->up();
+        $rolePermissionIndexMigration->up();
         foreach ([
             'qa_acl_user_roles',
             'qa_acl_user_permissions',
@@ -354,6 +377,7 @@ class AccessControlTest extends TestCase
         ] as $table) {
             $this->assertTrue($schema->hasTable($table), "Expected {$table} to be recreated.");
         }
+        $rolePermissionIndexMigration->down();
         $roleScopeMigration->down();
         $tenantMigration->down();
         $migration->down();
@@ -799,6 +823,71 @@ class AccessControlTest extends TestCase
         $schema->drop($tableName);
     }
 
+
+    public function test_role_permission_pivot_has_a_role_lookup_index_and_migration_rolls_back(): void
+    {
+        $tableName = 'itmosoft_role_has_permissions';
+        $migration = require __DIR__.'/../../database/migrations/2026_01_04_000001_add_role_permission_lookup_index.php';
+        $schema = $this->app['db']->connection()->getSchemaBuilder();
+
+        $indexes = $schema->getIndexes($tableName);
+        $this->assertTrue(collect($indexes)->contains(fn (array $index): bool => ($index['columns'] ?? []) === ['role_id']));
+
+        $migration->down();
+        $indexes = $schema->getIndexes($tableName);
+        $this->assertFalse(collect($indexes)->contains(fn (array $index): bool => ($index['name'] ?? null) === $this->rolePermissionLookupIndexName($tableName)));
+
+        $migration->up();
+        $indexes = $schema->getIndexes($tableName);
+        $this->assertTrue(collect($indexes)->contains(fn (array $index): bool => ($index['columns'] ?? []) === ['role_id']));
+    }
+
+    public function test_assignment_mutators_are_idempotent_and_direct_effect_changes_are_immediate(): void
+    {
+        $permission = Permission::create(['name' => 'inventory.adjust', 'guard_name' => 'web']);
+        $role = Role::create(['name' => 'inventory-manager', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Inventory manager']);
+
+        $role->givePermissionTo($permission, $permission);
+        $role->givePermissionTo($permission);
+        $user->assignRole($role, $role);
+        $user->assignRole($role);
+
+        $this->assertSame(1, DB::table('itmosoft_role_has_permissions')->count());
+        $this->assertSame(1, DB::table('itmosoft_model_has_roles')->count());
+        $this->assertTrue($user->hasPermissionTo('inventory.adjust'));
+
+        $user->denyPermissionTo('inventory.adjust');
+        $this->assertFalse($user->hasPermissionTo('inventory.adjust'));
+
+        $user->givePermissionTo('inventory.adjust');
+        $this->assertTrue($user->hasPermissionTo('inventory.adjust'));
+
+        $user->revokePermissionTo('inventory.adjust');
+        $this->assertTrue($user->hasPermissionTo('inventory.adjust'), 'Removing the direct override should reveal the role grant immediately.');
+    }
+
+    public function test_role_permission_assignment_is_idempotent_when_repeated(): void
+    {
+        $permission = Permission::create(['name' => 'catalog.manage', 'guard_name' => 'web']);
+        $role = Role::create(['name' => 'catalog-manager', 'guard_name' => 'web']);
+
+        $role->givePermissionTo($permission);
+        $role->givePermissionTo($permission);
+
+        $this->assertSame(1, DB::table('itmosoft_role_has_permissions')->count());
+        $this->assertTrue($role->permissions()->whereKey($permission->getKey())->exists());
+    }
+
+    private function rolePermissionLookupIndexName(string $table): string
+    {
+        $hash = substr(sha1($table), 0, 8);
+        $suffix = 'role_lookup_index';
+        $maxBaseLength = 63 - strlen($hash) - strlen($suffix) - 2;
+        $base = preg_replace('/[^a-zA-Z0-9_]/', '_', $table);
+
+        return substr($base, 0, $maxBaseLength).'_'.$hash.'_'.$suffix;
+    }
 
     public function test_role_and_permission_models_apply_the_configured_default_guard(): void
     {

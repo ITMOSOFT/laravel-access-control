@@ -3,6 +3,7 @@ name: Tests
 "on":
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   tests:
@@ -43,10 +44,10 @@ jobs:
       LARAVEL_VERSION: ${{ matrix.laravel }}
       DB_CONNECTION: ${{ matrix.database }}
       DB_HOST: 127.0.0.1
-      DB_PORT: ${{ matrix.database == 'mysql' && '3306' || '5432' }}
+      DB_PORT: ${{ matrix.database == 'mysql' && '3306' || matrix.database == 'pgsql' && '5432' || '' }}
       DB_DATABASE: access_control
-      DB_USERNAME: ${{ matrix.database == 'pgsql' && 'postgres' || 'root' }}
-      DB_PASSWORD: ${{ matrix.database == 'pgsql' && 'postgres' || 'root' }}
+      DB_USERNAME: ${{ matrix.database == 'pgsql' && 'postgres' || matrix.database == 'mysql' && 'root' || '' }}
+      DB_PASSWORD: ${{ matrix.database == 'pgsql' && 'postgres' || matrix.database == 'mysql' && 'root' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -73,7 +74,7 @@ jobs:
             "orchestra/testbench:${TESTBENCH_VERSION}"
 
       - name: Install dependencies
-        run: composer update --prefer-dist --no-interaction --with-all-dependencies
+        run: composer update --prefer-dist --no-interaction --no-progress --with-all-dependencies
 
       - name: Validate Composer metadata
         run: composer validate --strict

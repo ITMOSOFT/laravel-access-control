@@ -77,7 +77,26 @@ class Role extends Model
             throw new \InvalidArgumentException('Permissions can only be assigned to a persisted role.');
         }
 
-        $this->getConnection()->transaction(fn () => $this->permissions()->syncWithoutDetaching($ids));
+        $this->getConnection()->transaction(function () use ($ids): void {
+            if ($ids === []) {
+                return;
+            }
+
+            $prefix = config('access-control.table_prefix', 'itmosoft_');
+            $tables = config('access-control.tables', []);
+            $columns = config('access-control.column_names', []);
+            $table = $prefix.($tables['role_has_permissions'] ?? 'role_has_permissions');
+            $roleKey = $columns['role_pivot_key'] ?? 'role_id';
+            $permissionKey = $columns['permission_pivot_key'] ?? 'permission_id';
+            $rows = array_map(fn ($id) => [
+                $roleKey => $this->getKey(),
+                $permissionKey => $id,
+            ], $ids);
+
+            // Idempotent under concurrent grants; the pivot primary key is the
+            // conflict target on SQLite/PostgreSQL and is enforced by MySQL.
+            $this->getConnection()->table($table)->insertOrIgnore($rows);
+        });
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }

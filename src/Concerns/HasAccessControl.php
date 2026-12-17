@@ -79,7 +79,23 @@ trait HasAccessControl
             $model = $roleModel::query()->availableForTenant($this->currentAccessControlTenantId())->where('name', (string) $role)->where('guard_name', $this->getDefaultGuardName())->firstOrFail();
             return $model->getKey();
         })->unique()->all();
-        $this->roles()->syncWithoutDetaching($ids);
+        if ($ids !== []) {
+            $prefix = config('access-control.table_prefix', 'itmosoft_');
+            $tables = config('access-control.tables', []);
+            $columns = config('access-control.column_names', []);
+            $table = $prefix.($tables['model_has_roles'] ?? 'model_has_roles');
+            $roleKey = $columns['role_pivot_key'] ?? 'role_id';
+            $morphKey = $columns['model_morph_key'] ?? 'model_id';
+            $rows = array_map(fn ($id) => [
+                $roleKey => $id,
+                'model_type' => $this->getMorphClass(),
+                $morphKey => $this->getKey(),
+            ], $ids);
+
+            // INSERT IGNORE / ON CONFLICT DO NOTHING makes repeated and
+            // concurrent role assignment idempotent across supported drivers.
+            $this->getConnection()->table($table)->insertOrIgnore($rows);
+        }
         app(AccessControlManager::class)->forgetCachedPermissions();
         return $this;
     }
@@ -90,6 +106,10 @@ trait HasAccessControl
         // Keep the existing assignments if resolving any requested role fails.
         // The relation sync and subsequent assignment must be atomic.
         $this->getConnection()->transaction(function () use ($roles): void {
+            // Serialize concurrent sync operations for this subject on engines
+            // that support row locks. SQLite safely treats lockForUpdate as a no-op.
+            $this->newQuery()->whereKey($this->getKey())->lockForUpdate()->firstOrFail();
+
             // The relationship is tenant-scoped. Detach only roles visible in
             // the current tenant context so assignments belonging to other
             // tenants are not removed by a broad pivot-table sync operation.
