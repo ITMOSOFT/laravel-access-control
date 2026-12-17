@@ -32,6 +32,7 @@ class AccessControlTest extends TestCase
         $this->app['db']->connection()->getSchemaBuilder()->create('users', function ($table) {
             $table->id();
             $table->string('name')->nullable();
+            $table->string('guard_name')->nullable();
             $table->timestamps();
         });
 
@@ -111,6 +112,49 @@ class AccessControlTest extends TestCase
 
         $user->removeRole('manager');
         $this->assertFalse($user->hasRole('manager'));
+    }
+
+    public function test_sync_roles_preserves_existing_roles_when_a_requested_role_is_invalid(): void
+    {
+        $existing = Role::create(['name' => 'existing-role', 'guard_name' => 'web']);
+        $user = TestUser::create(['name' => 'Test']);
+        $user->assignRole($existing);
+
+        try {
+            $user->syncRoles('missing-role');
+            $this->fail('Expected an unknown role to be rejected.');
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $exception) {
+            $this->assertTrue($user->fresh()->hasRole('existing-role'));
+        }
+    }
+
+    public function test_sync_roles_preserves_assignments_from_other_tenants(): void
+    {
+        $tenantId = 42;
+        $this->app['config']->set('access-control.tenant_id_resolver', function () use (&$tenantId) {
+            return $tenantId;
+        });
+
+        $globalRole = Role::create(['name' => 'global-viewer', 'guard_name' => 'web']);
+        $tenantRole = Role::create(['name' => 'tenant-editor', 'guard_name' => 'web', 'tenant_id' => 42]);
+        $replacementRole = Role::create(['name' => 'tenant-manager', 'guard_name' => 'web', 'tenant_id' => 42]);
+        $otherTenantRole = Role::create(['name' => 'other-tenant-admin', 'guard_name' => 'web', 'tenant_id' => 99]);
+        $user = TestUser::create(['name' => 'Tenant user']);
+
+        $user->assignRole($globalRole, $tenantRole);
+
+        $tenantId = 99;
+        $user->assignRole($otherTenantRole);
+
+        $tenantId = 42;
+        $user->syncRoles($replacementRole);
+
+        $this->assertFalse($user->hasRole('global-viewer'));
+        $this->assertFalse($user->hasRole('tenant-editor'));
+        $this->assertTrue($user->hasRole('tenant-manager'));
+
+        $tenantId = 99;
+        $this->assertTrue($user->hasRole('other-tenant-admin'));
     }
 
     public function test_permissions_are_isolated_by_guard(): void
@@ -255,6 +299,51 @@ class AccessControlTest extends TestCase
         ] as $table) {
             $this->assertFalse($schema->hasTable($table), "Expected {$table} to be dropped.");
         }
+
+        // A rollback must release all table/index names so the migration is repeatable.
+        $migration->up();
+        foreach ([
+            'qa_acl_user_roles',
+            'qa_acl_user_permissions',
+            'qa_acl_user_role_assignments',
+            'qa_acl_user_permission_assignments',
+            'qa_acl_role_permission_assignments',
+        ] as $table) {
+            $this->assertTrue($schema->hasTable($table), "Expected {$table} to be recreated.");
+        }
+        $migration->down();
+    }
+
+
+    public function test_model_guard_name_attribute_is_used_for_role_and_permission_checks(): void
+    {
+        Permission::create(['name' => 'api.orders.view', 'guard_name' => 'api']);
+        $role = Role::create(['name' => 'api-manager', 'guard_name' => 'api']);
+        $role->givePermissionTo('api.orders.view');
+
+        $user = TestUser::create(['name' => 'API user', 'guard_name' => 'api']);
+        $user->assignRole('api-manager');
+
+        $this->assertSame('api', $user->getDefaultGuardName());
+        $this->assertTrue($user->hasRole('api-manager'));
+        $this->assertTrue($user->hasPermissionTo('api.orders.view'));
+    }
+
+    public function test_removing_role_object_from_a_different_guard_is_rejected(): void
+    {
+        $webRole = Role::create(['name' => 'web-admin', 'guard_name' => 'web']);
+        $apiRole = Role::create(['name' => 'api-admin', 'guard_name' => 'api']);
+        $user = TestUser::create(['name' => 'Test']);
+        $user->assignRole($webRole);
+
+        try {
+            $user->removeRole($apiRole);
+            $this->fail('Expected a guard mismatch to be rejected.');
+        } catch (AuthorizationException $exception) {
+            $this->assertSame('The role guard does not match the user guard.', $exception->getMessage());
+        }
+
+        $this->assertTrue($user->hasRole('web-admin'));
     }
 
     public function test_tenant_role_assignment_rejects_a_different_tenant(): void

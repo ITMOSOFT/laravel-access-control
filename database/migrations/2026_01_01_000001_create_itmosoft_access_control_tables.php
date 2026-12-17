@@ -10,49 +10,60 @@ return new class extends Migration {
         $prefix = config('access-control.table_prefix', 'itmosoft_');
         $tables = config('access-control.tables', []);
         $name = fn ($key) => $prefix.($tables[$key] ?? $key);
+        // Index names must be unique across SQLite databases, not merely per table.
+        // Include a table-derived hash while keeping names within MySQL's 64-char limit.
+        $indexName = function (string $table, string $suffix): string {
+            $hash = substr(sha1($table), 0, 8);
+            $maxBaseLength = 64 - strlen($hash) - strlen($suffix) - 2;
+            $base = preg_replace('/[^a-zA-Z0-9_]/', '_', $table);
 
-        Schema::create($name('roles'), function (Blueprint $table) {
+            return substr($base, 0, $maxBaseLength).'_'.$hash.'_'.$suffix;
+        };
+
+        Schema::create($name('roles'), function (Blueprint $table) use ($name, $indexName) {
             $table->bigIncrements('id');
             $table->string('name');
             $table->string('display_name')->nullable();
             $table->string('guard_name')->default('web');
-            $table->unsignedBigInteger('tenant_id')->nullable()->index();
+            $table->unsignedBigInteger('tenant_id')->nullable();
+            $table->index('tenant_id', $indexName($name('roles'), 'tenant_index'));
             $table->boolean('is_system')->default(false);
             $table->timestamps();
-            $table->unique(['name', 'guard_name', 'tenant_id'], 'itmo_roles_name_guard_tenant_unique');
+            $table->unique(['name', 'guard_name', 'tenant_id'], $indexName($name('roles'), 'name_guard_tenant_unique'));
         });
-        Schema::create($name('permissions'), function (Blueprint $table) {
+        Schema::create($name('permissions'), function (Blueprint $table) use ($name, $indexName) {
             $table->bigIncrements('id');
             $table->string('name');
             $table->string('display_name')->nullable();
             $table->string('guard_name')->default('web');
-            $table->string('group')->nullable()->index();
+            $table->string('group')->nullable();
+            $table->index('group', $indexName($name('permissions'), 'group_index'));
             $table->text('description')->nullable();
             $table->timestamps();
-            $table->unique(['name', 'guard_name'], 'itmo_permissions_name_guard_unique');
+            $table->unique(['name', 'guard_name'], $indexName($name('permissions'), 'name_guard_unique'));
         });
         $rolePivotKey = config('access-control.column_names.role_pivot_key', 'role_id');
         $permissionPivotKey = config('access-control.column_names.permission_pivot_key', 'permission_id');
         $morphKey = config('access-control.column_names.model_morph_key', 'model_id');
 
-        Schema::create($name('role_has_permissions'), function (Blueprint $table) use ($name, $rolePivotKey, $permissionPivotKey) {
+        Schema::create($name('role_has_permissions'), function (Blueprint $table) use ($name, $indexName, $rolePivotKey, $permissionPivotKey) {
             $table->unsignedBigInteger($permissionPivotKey);
             $table->unsignedBigInteger($rolePivotKey);
-            $table->foreign($permissionPivotKey)->references('id')->on($name('permissions'))->cascadeOnDelete();
-            $table->foreign($rolePivotKey)->references('id')->on($name('roles'))->cascadeOnDelete();
+            $table->foreign($permissionPivotKey, $indexName($name('role_has_permissions'), 'permission_fk'))->references('id')->on($name('permissions'))->cascadeOnDelete();
+            $table->foreign($rolePivotKey, $indexName($name('role_has_permissions'), 'role_fk'))->references('id')->on($name('roles'))->cascadeOnDelete();
             $table->primary([$permissionPivotKey, $rolePivotKey]);
         });
 
         foreach (['model_has_roles' => ['key' => $rolePivotKey, 'related' => 'roles'], 'model_has_permissions' => ['key' => $permissionPivotKey, 'related' => 'permissions']] as $tableKey => $definition) {
-            Schema::create($name($tableKey), function (Blueprint $table) use ($name, $definition, $morphKey) {
+            Schema::create($name($tableKey), function (Blueprint $table) use ($name, $indexName, $tableKey, $definition, $morphKey) {
                 $relatedKey = $definition['key'];
                 $table->unsignedBigInteger($relatedKey);
                 $table->string('model_type');
                 $table->unsignedBigInteger($morphKey);
                 if ($definition['related'] === 'permissions') $table->string('effect')->default('allow');
-                $table->index(['model_type', $morphKey], $name($relatedKey.'_model_index'));
-                $table->foreign($relatedKey)->references('id')->on($name($definition['related']))->cascadeOnDelete();
-                $table->primary([$relatedKey, 'model_type', $morphKey], $name($relatedKey.'_model_primary'));
+                $table->index(['model_type', $morphKey], $indexName($name($tableKey), 'model_index'));
+                $table->foreign($relatedKey, $indexName($name($tableKey), 'related_fk'))->references('id')->on($name($definition['related']))->cascadeOnDelete();
+                $table->primary([$relatedKey, 'model_type', $morphKey], $indexName($name($tableKey), 'model_primary'));
             });
         }
     }

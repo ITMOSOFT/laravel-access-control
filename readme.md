@@ -52,7 +52,7 @@ $user->hasAllPermissions('orders.view', 'orders.update');
 $user->givePermissionTo('reports.export');
 $user->denyPermissionTo('orders.delete'); // explicit user denial overrides role grants
 $user->revokePermissionTo('reports.export');
-$user->syncRoles('order-manager');
+$user->syncRoles('order-manager'); // atomic: failed validation preserves prior assignments
 $user->removeRole('order-manager');
 ```
 
@@ -92,8 +92,7 @@ The package checks tenant compatibility when assigning a Role model instance and
 
 - `table_prefix` and `tables`: database table names. Values in `tables` are suffixes appended to `table_prefix`.
 - `column_names`: configurable model morph key and role/permission pivot keys.
-- `models`: custom Role and Permission classes extending the package models.
-- `models`: replaceable Role and Permission model classes.
+- `models`: replaceable Role and Permission classes extending the package models.
 - `default_guard`: default auth guard.
 - `tenant_id_resolver`: optional trusted tenant ID callback.
 - `register_gate_check`: enable/disable Gate integration.
@@ -121,3 +120,7 @@ composer test
 
 ## License
 MIT
+
+### Per-model guard names
+
+If the authenticatable model has a `guard_name` attribute, the package uses that value for role and permission checks. Otherwise it falls back to `access-control.default_guard`. Role model instances from a different guard are rejected during assignment and removal.

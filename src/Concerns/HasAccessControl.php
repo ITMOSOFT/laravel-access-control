@@ -26,7 +26,13 @@ trait HasAccessControl
 
     public function getDefaultGuardName(): string
     {
-        return property_exists($this, 'guard_name') && $this->guard_name ? $this->guard_name : config('access-control.default_guard', 'web');
+        // Eloquent attributes are stored in the model's attribute bag, not
+        // necessarily declared as PHP properties.
+        $guardName = $this->getAttribute('guard_name');
+
+        return is_string($guardName) && $guardName !== ''
+            ? $guardName
+            : config('access-control.default_guard', 'web');
     }
 
     public function assignRole(...$roles): static
@@ -55,16 +61,37 @@ trait HasAccessControl
 
     public function syncRoles(...$roles): static
     {
-        $this->roles()->sync([]);
-        return $this->assignRole(...$roles);
+        // Keep the existing assignments if resolving any requested role fails.
+        // The relation sync and subsequent assignment must be atomic.
+        $this->getConnection()->transaction(function () use ($roles): void {
+            // The relationship is tenant-scoped. Detach only roles visible in
+            // the current tenant context so assignments belonging to other
+            // tenants are not removed by a broad pivot-table sync operation.
+            $currentRoleIds = $this->roles()->get()->modelKeys();
+
+            if ($currentRoleIds !== []) {
+                $this->roles()->detach($currentRoleIds);
+            }
+
+            $this->assignRole(...$roles);
+        });
+
+        return $this;
     }
 
     public function removeRole(...$roles): static
     {
         $ids = collect($roles)->flatten()->map(function ($role) {
             if ($role instanceof Role) {
+                if ((string) $role->guard_name !== (string) $this->getDefaultGuardName()) {
+                    throw new \Illuminate\Auth\Access\AuthorizationException('The role guard does not match the user guard.');
+                }
+
                 $tenantId = $this->currentAccessControlTenantId();
-                if ($role->tenant_id !== null && (string) $role->tenant_id !== (string) $tenantId) return null;
+                if ($role->tenant_id !== null && (string) $role->tenant_id !== (string) $tenantId) {
+                    return null;
+                }
+
                 return $role->getKey();
             }
             $roleModel = config('access-control.models.role', Role::class);
